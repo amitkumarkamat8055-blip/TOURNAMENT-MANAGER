@@ -136,5 +136,27 @@ data class MatchRegistrationEntity(
   val roomId: String = "",
   val roomPassword: String = "",
   val applicantUid: String = "",
-  val userAccountId: Long = 0L
+  val userAccountId: Long = 0L,
+  val level: Int = 1,
+  val email: String = "",
+  val phone: String = "",
+  val prizeWon: Int = 0,
+  val prizeSent: Boolean = false,
+  val prizePosition: String = "",
+  val prizeTransactionId: String = ""
 )
+
+@Entity(tableName = "wallet_transactions")
+data class WalletTransactionEntity(
+  @PrimaryKey val id: String,
+  val userId: String = "",
+  val userAccountId: Long = 0L,
+  val title: String,
+  val amount: Int,
+  val type: String,
+  val date: String = "",
+  val status: String = "Completed",
+  val upiId: String = "",
+  val timestamp: Long = System.currentTimeMillis()
+)
+

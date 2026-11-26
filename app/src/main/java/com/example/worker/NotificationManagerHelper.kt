@@ -33,6 +33,19 @@ object NotificationManagerHelper {
     }
 
     fun showImmediateNotification(context: Context, title: String, message: String) {
+        // Also record in-app notification so user can see it in Notification Center
+        try {
+            val type = when {
+                title.contains("Room", ignoreCase = true) || title.contains("Match", ignoreCase = true) -> com.example.data.model.NotificationType.MATCH
+                title.contains("Wallet", ignoreCase = true) || title.contains("Payout", ignoreCase = true) || title.contains("Prize", ignoreCase = true) -> com.example.data.model.NotificationType.WALLET
+                title.contains("Custom", ignoreCase = true) -> com.example.data.model.NotificationType.CUSTOM_ROOM
+                else -> com.example.data.model.NotificationType.SYSTEM
+            }
+            com.example.utils.InAppNotificationManager.addNotification(context, title, message, type)
+        } catch (e: Exception) {
+            android.util.Log.e("NotificationHelper", "Failed to add in-app notification", e)
+        }
+
         try {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -60,7 +73,7 @@ object NotificationManagerHelper {
 
             val notificationId = (System.currentTimeMillis() % 100000).toInt()
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(com.example.R.drawable.ic_notification)
                 .setContentTitle(title)
                 .setContentText(message)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))

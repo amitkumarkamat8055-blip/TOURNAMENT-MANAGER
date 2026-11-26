@@ -22,6 +22,8 @@ import com.example.data.local.entity.RoomRegistrationEntity
 import com.example.data.local.dao.RoomRegistrationDao
 import com.example.data.local.entity.MatchRegistrationEntity
 import com.example.data.local.dao.MatchRegistrationDao
+import com.example.data.local.entity.WalletTransactionEntity
+import com.example.data.local.dao.WalletTransactionDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,9 +37,10 @@ import kotlinx.coroutines.launch
     UserAccountEntity::class,
     ActiveSessionEntity::class,
     RoomRegistrationEntity::class,
-    MatchRegistrationEntity::class
+    MatchRegistrationEntity::class,
+    WalletTransactionEntity::class
   ],
-  version = 8,
+  version = 10,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -50,6 +53,7 @@ abstract class AppDatabase : RoomDatabase() {
   abstract fun activeSessionDao(): ActiveSessionDao
   abstract fun roomRegistrationDao(): RoomRegistrationDao
   abstract fun matchRegistrationDao(): MatchRegistrationDao
+  abstract fun walletTransactionDao(): WalletTransactionDao
 
   companion object {
     @Volatile
@@ -68,6 +72,24 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS wallet_transactions (id TEXT PRIMARY KEY NOT NULL, userId TEXT NOT NULL DEFAULT '', userAccountId INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, amount INTEGER NOT NULL, type TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'Completed', upiId TEXT NOT NULL DEFAULT '', timestamp INTEGER NOT NULL DEFAULT 0)")
+      }
+    }
+
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN level INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN prizeWon INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN prizeSent INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN prizePosition TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE match_registrations ADD COLUMN prizeTransactionId TEXT NOT NULL DEFAULT ''")
+      }
+    }
+
     fun getDatabase(context: Context, scope: CoroutineScope): AppDatabase {
       return INSTANCE ?: synchronized(this) {
         val instance = Room.databaseBuilder(
@@ -75,7 +97,7 @@ abstract class AppDatabase : RoomDatabase() {
           AppDatabase::class.java,
           "tournament_match_db"
         )
-        .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
+        .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
         .fallbackToDestructiveMigration()
         .addCallback(DatabaseCallback(scope))
         .build()
@@ -132,10 +154,10 @@ abstract class AppDatabase : RoomDatabase() {
         UserAccountEntity(
           id = 2,
           username = "admin_6205964987",
-          email = "6205964987@tourneymatch.com",
+          email = "amitkumarkamat8055@gmail.com",
           phone = "6205964987",
           password = "112233",
-          name = "Admin (6205964987)",
+          name = "Admin (Amit Kumar)",
           gameUid = "6205964987",
           region = "India",
           avatarId = 0,
@@ -149,16 +171,19 @@ abstract class AppDatabase : RoomDatabase() {
         )
       )
 
-      // Initial active session: Default to logged-out state so fresh installs ask to Log In or Create Account
-      sessionDao.setActiveSession(
-        ActiveSessionEntity(
-          id = 1,
-          activeAccountId = 0L,
-          isLoggedIn = false,
-          isGuest = false,
-          lastLoginTime = 0L
+      // Initial active session: Default to logged-in Player Account for instant app preview
+      val existingSession = sessionDao.getActiveSession()
+      if (existingSession == null) {
+        sessionDao.setActiveSession(
+          ActiveSessionEntity(
+            id = 1,
+            activeAccountId = 1L,
+            isLoggedIn = true,
+            isGuest = false,
+            lastLoginTime = System.currentTimeMillis()
+          )
         )
-      )
+      }
 
       // Initial user profile
       profileDao.insertUserProfile(
@@ -313,84 +338,8 @@ abstract class AppDatabase : RoomDatabase() {
       )
       // Matches are strictly created and managed by the Admin in Firestore. No dummy sample matches are seeded.
 
-      // Initial Custom Tournaments (Numbered 1, 2, 3... and 4 or more)
-      val sampleCustoms = listOf(
-        CustomTournamentEntity(
-          id = 1,
-          itemNumber = 1,
-          name = "Clan Wars: Elite Scrims #1",
-          hostUid = "982341029",
-          region = "India / South Asia",
-          entryFee = 50,
-          prize = 1800,
-          matchInfo = "Squad TPP | Erangel | 25 Teams Max",
-          maxPlayers = 100,
-          currentPlayers = 64,
-          createdAt = System.currentTimeMillis() - 86400000,
-          isHostUser = false,
-          isJoined = false
-        ),
-        CustomTournamentEntity(
-          id = 2,
-          itemNumber = 2,
-          name = "Hydra Custom Duo Cup #2",
-          hostUid = "771920381",
-          region = "India",
-          entryFee = 25,
-          prize = 800,
-          matchInfo = "Duo TPP | Miramar | Sniper & AR only",
-          maxPlayers = 50,
-          currentPlayers = 38,
-          createdAt = System.currentTimeMillis() - 72000000,
-          isHostUser = false,
-          isJoined = false
-        ),
-        CustomTournamentEntity(
-          id = 3,
-          itemNumber = 3,
-          name = "Weekend Rush Solo Series #3",
-          hostUid = "610294821",
-          region = "Global / Asia",
-          entryFee = 15,
-          prize = 500,
-          matchInfo = "Solo FPP | Livik Fast Pace | Zone Speed x1.5",
-          maxPlayers = 52,
-          currentPlayers = 41,
-          createdAt = System.currentTimeMillis() - 36000000,
-          isHostUser = false,
-          isJoined = false
-        ),
-        CustomTournamentEntity(
-          id = 4,
-          itemNumber = 4,
-          name = "Valorant Alpha Showdown #4",
-          hostUid = "548291047",
-          region = "India",
-          entryFee = 100,
-          prize = 3500,
-          matchInfo = "5v5 Custom Lobby | Best of 3 Finals",
-          maxPlayers = 40,
-          currentPlayers = 25,
-          createdAt = System.currentTimeMillis() - 18000000,
-          isHostUser = true,
-          isJoined = true
-        ),
-        CustomTournamentEntity(
-          id = 5,
-          itemNumber = 5,
-          name = "Night Stalkers Arena #5",
-          hostUid = "883920194",
-          region = "SEA / India",
-          entryFee = 30,
-          prize = 1200,
-          matchInfo = "Squad TPP | Sanhok Bootcamp Warfare",
-          maxPlayers = 80,
-          currentPlayers = 55,
-          createdAt = System.currentTimeMillis() - 7200000,
-          isHostUser = false,
-          isJoined = false
-        )
-      )
+      // Custom Tournaments are created dynamically by users (no pre-seeded dummy rooms)
+      val sampleCustoms = emptyList<CustomTournamentEntity>()
       customDao.insertCustomTournaments(sampleCustoms)
 
       // Initial tournament history (Free Fire MAX)

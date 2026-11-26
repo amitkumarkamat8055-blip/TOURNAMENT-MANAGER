@@ -252,7 +252,7 @@ fun WalletScreen(
                                     Icon(
                                         imageVector = Icons.Default.Payments,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = SuccessGreen,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
@@ -269,9 +269,9 @@ fun WalletScreen(
                                     text = "₹${userProfile.walletBalance}",
                                     style = MaterialTheme.typography.headlineLarge.copy(
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 32.sp
+                                        fontSize = 34.sp
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = SuccessGreen,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -362,7 +362,7 @@ fun WalletScreen(
                         }
 
                         Text(
-                            text = "Min ₹10",
+                            text = "Min ₹100",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -779,7 +779,7 @@ fun WalletWithdrawFundsDialog(
     var amountText by remember { mutableStateOf("") }
     var upiId by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    val presetAmounts = listOf(50, 100, 200, 500)
+    val presetAmounts = listOf(100, 200, 500, 1000)
 
     AlertDialog(
         onDismissRequest = safeDismiss,
@@ -903,7 +903,7 @@ fun WalletWithdrawFundsDialog(
                         errorMessage = null
                     },
                     label = { Text("Withdrawal Amount (₹)") },
-                    placeholder = { Text("Min ₹10") },
+                    placeholder = { Text("Min ₹100") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = RoundedCornerShape(12.dp),
@@ -936,7 +936,7 @@ fun WalletWithdrawFundsDialog(
                 }
 
                 Text(
-                    text = "• Withdrawals are processed instantly to your specified UPI ID.\n• Minimum withdrawal is ₹10.",
+                    text = "• Withdrawals are processed instantly to your specified UPI ID.\n• Minimum withdrawal is ₹100.",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -950,8 +950,8 @@ fun WalletWithdrawFundsDialog(
                         errorMessage = "Please enter a valid amount"
                         return@Button
                     }
-                    if (amountInt < 10) {
-                        errorMessage = "Minimum withdrawal is ₹10"
+                    if (amountInt < 100) {
+                        errorMessage = "Minimum withdrawal is ₹100"
                         return@Button
                     }
                     if (amountInt > currentBalance) {

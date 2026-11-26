@@ -30,7 +30,13 @@ data class KillResult(var name: String = "", var uid: String = "", var kills: St
 fun BRMatchResultDialog(
     profile: CustomProfile,
     onDismiss: () -> Unit,
-    onSubmit: () -> Unit
+    onSubmit: (
+        photoUri: Uri?,
+        firstPlace: PlayerResult,
+        secondPlace: PlayerResult,
+        thirdPlace: PlayerResult,
+        killResults: List<KillResult>
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val perKillStr = profile.perKill.trim()
     val hasPerKill = perKillStr.isNotEmpty() && perKillStr != "0" && perKillStr.toIntOrNull() != 0
@@ -154,7 +160,15 @@ fun BRMatchResultDialog(
         },
         confirmButton = {
             Button(
-                onClick = onSubmit,
+                onClick = {
+                    onSubmit(
+                        photoUri,
+                        firstPlace.value,
+                        secondPlace.value,
+                        thirdPlace.value,
+                        killResults.toList()
+                    )
+                },
                 enabled = firstPlace.value.name.isNotBlank() && firstPlace.value.uid.isNotBlank() && firstPlace.value.prize.isNotBlank()
             ) {
                 Text("Submit Result")

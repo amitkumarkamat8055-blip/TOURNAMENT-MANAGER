@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
       MyApplicationTheme {
         Surface(
           modifier = Modifier.fillMaxSize(),
-          color = MaterialTheme.colorScheme.background
+          color = androidx.compose.ui.graphics.Color.White
         ) {
           AppNavigation(viewModel = viewModel)
         }

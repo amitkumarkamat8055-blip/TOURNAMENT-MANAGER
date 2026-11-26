@@ -215,6 +215,12 @@ interface MatchRegistrationDao {
   @Query("UPDATE match_registrations SET paymentStatus = :status WHERE id = :id")
   suspend fun updatePaymentStatus(id: Long, status: String)
 
+  @Query("UPDATE match_registrations SET prizeWon = :prizeWon, prizeSent = :prizeSent, prizePosition = :prizePosition, prizeTransactionId = :txId WHERE id = :id")
+  suspend fun updatePrizeStatus(id: Long, prizeWon: Int, prizeSent: Boolean, prizePosition: String, txId: String)
+
+  @Query("SELECT * FROM match_registrations WHERE id = :id")
+  suspend fun getRegistrationById(id: Long): MatchRegistrationEntity?
+
   @Query("UPDATE match_registrations SET roomId = :roomId, roomPassword = :password WHERE matchId = :matchId")
   suspend fun broadcastRoomCredentials(matchId: Long, roomId: String, password: String)
 
@@ -227,5 +233,24 @@ interface MatchRegistrationDao {
   @Query("DELETE FROM match_registrations WHERE candidateName IN ('ThunderStrike', 'ShadowViper', 'PhoenixFire', 'AlphaWolf', 'GhostRider')")
   suspend fun purgeDummyRegistrations()
 }
+
+@Dao
+interface WalletTransactionDao {
+  @Query("SELECT * FROM wallet_transactions ORDER BY timestamp DESC")
+  fun getAllTransactionsFlow(): Flow<List<com.example.data.local.entity.WalletTransactionEntity>>
+
+  @Query("SELECT * FROM wallet_transactions ORDER BY timestamp DESC")
+  suspend fun getAllTransactions(): List<com.example.data.local.entity.WalletTransactionEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertTransaction(tx: com.example.data.local.entity.WalletTransactionEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertTransactions(txs: List<com.example.data.local.entity.WalletTransactionEntity>)
+
+  @Query("DELETE FROM wallet_transactions")
+  suspend fun clearTransactions()
+}
+
 
 

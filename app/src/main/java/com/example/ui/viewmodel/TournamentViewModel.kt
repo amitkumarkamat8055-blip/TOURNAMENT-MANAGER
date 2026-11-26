@@ -60,7 +60,8 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
       userAccountDao = database.userAccountDao(),
       activeSessionDao = database.activeSessionDao(),
       roomRegistrationDao = database.roomRegistrationDao(),
-      matchRegistrationDao = database.matchRegistrationDao()
+      matchRegistrationDao = database.matchRegistrationDao(),
+      walletTransactionDao = database.walletTransactionDao()
     )
 
     // Ensure database initial data and active session are populated on startup
@@ -68,23 +69,53 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
       try {
         repository.ensureAdminAccount()
         val prefs = app.getSharedPreferences("app_auth_state", android.content.Context.MODE_PRIVATE)
-        val hasUserEverLoggedIn = prefs.getBoolean("has_user_logged_in", false)
+        val auth = try { FirebaseAuth.getInstance() } catch (e: Exception) { null }
+        val currentFbUser = auth?.currentUser
+        val currentAuthUid = currentFbUser?.uid ?: ""
         val currentSession = database.activeSessionDao().getActiveSession()
-        if (!hasUserEverLoggedIn || currentSession == null || !currentSession.isLoggedIn || currentSession.activeAccountId <= 0L) {
-          database.activeSessionDao().setActiveSession(
-            com.example.data.local.entity.ActiveSessionEntity(
-              id = 1,
-              activeAccountId = 0L,
-              isLoggedIn = false,
-              isGuest = false,
-              lastLoginTime = 0L
-            )
-          )
+
+        if (currentAuthUid.isNotBlank()) {
+          // Firebase Auth has an active persistent user; guarantee session is retained
+          prefs.edit().putBoolean("has_user_logged_in", true).apply()
+          repository.syncSessionForFirebaseUser(currentAuthUid)
+          repository.syncUserProfileFromFirebase(currentAuthUid)
+        } else if (currentSession != null && currentSession.isLoggedIn) {
+          if (currentSession.isGuest) {
+            // Keep guest session active
+            prefs.edit().putBoolean("has_user_logged_in", true).apply()
+          } else if (currentSession.activeAccountId > 0L) {
+            val account = database.userAccountDao().findById(currentSession.activeAccountId)
+            if (account != null) {
+              prefs.edit().putBoolean("has_user_logged_in", true).apply()
+              repository.syncProfileWithAccount(account)
+            } else {
+              repository.ensureFirebaseAuth()
+            }
+          }
         } else {
-          val auth = try { FirebaseAuth.getInstance() } catch (e: Exception) { null }
-          val currentAuthUid = auth?.currentUser?.uid ?: ""
-          if (currentAuthUid.isNotBlank()) {
-            repository.syncSessionForFirebaseUser(currentAuthUid)
+          // Set initial active session to pre-seeded player account (ShadowStriker) for instant AI Studio preview
+          val defaultAccount = database.userAccountDao().findById(1L)
+          if (defaultAccount != null) {
+            database.activeSessionDao().setActiveSession(
+              com.example.data.local.entity.ActiveSessionEntity(
+                id = 1,
+                activeAccountId = defaultAccount.id,
+                isLoggedIn = true,
+                isGuest = false,
+                lastLoginTime = System.currentTimeMillis()
+              )
+            )
+            repository.syncProfileWithAccount(defaultAccount)
+          } else {
+            database.activeSessionDao().setActiveSession(
+              com.example.data.local.entity.ActiveSessionEntity(
+                id = 1,
+                activeAccountId = 0L,
+                isLoggedIn = false,
+                isGuest = false,
+                lastLoginTime = 0L
+              )
+            )
           }
         }
       } catch (e: Exception) {
@@ -137,6 +168,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
       fetchCustomProfiles()
       listenToCustomProfileApplications()
       refreshWalletTransactions()
+      com.example.utils.InAppNotificationManager.init(getApplication())
       viewModelScope.launch {
         combine(
           _firestoreCustomProfiles,
@@ -153,7 +185,10 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         val uid = auth.currentUser?.uid ?: ""
         if (uid.isNotBlank()) {
           viewModelScope.launch(Dispatchers.IO) {
+            val prefs = app.getSharedPreferences("app_auth_state", android.content.Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("has_user_logged_in", true).apply()
             repository.syncSessionForFirebaseUser(uid)
+            repository.syncUserProfileFromFirebase(uid)
             refreshWalletTransactions()
           }
         }
@@ -336,6 +371,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
   }
 
 
+  fun getDefaultCustomProfiles(): List<com.example.data.model.CustomProfile> {
+    return emptyList()
+  }
+
+  fun getDefaultCandidateApplications(): List<com.example.data.model.CustomProfileApplication> {
+    return emptyList()
+  }
+
   private val _firestoreCustomProfiles = MutableStateFlow<List<com.example.data.model.CustomProfile>>(emptyList())
   val firestoreCustomProfiles: StateFlow<List<com.example.data.model.CustomProfile>> = _firestoreCustomProfiles.asStateFlow()
 
@@ -349,6 +392,9 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
   val myAppliedCustomProfiles: StateFlow<List<com.example.data.model.CustomProfileApplication>> = _myAppliedCustomProfiles.asStateFlow()
 
   private var customAppsListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
+  private var chatListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
+  private val _activeChatMessages = MutableStateFlow<List<com.example.data.model.CustomRoomChatMessage>>(emptyList())
+  val activeChatMessages: StateFlow<List<com.example.data.model.CustomRoomChatMessage>> = _activeChatMessages.asStateFlow()
   private val customProfilePrefs by lazy {
     getApplication<android.app.Application>().getSharedPreferences("custom_profile_prefs", android.content.Context.MODE_PRIVATE)
   }
@@ -425,7 +471,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     val data = doc.data ?: return null
     val id = doc.id
     // Discard and delete any fake or pre-seeded dummy profiles
-    if (id.startsWith("room_") || id.startsWith("sample_") || id.startsWith("fake_") || id.startsWith("default_")) {
+    if (id.startsWith("demo_") || id.startsWith("room_") || id.startsWith("sample_") || id.startsWith("fake_") || id.startsWith("default_")) {
       try { doc.reference.delete() } catch (_: Exception) {}
       return null
     }
@@ -439,13 +485,26 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     if (name.isBlank() && uid.isBlank()) return null
 
     val rawCategory = data["category"] as? String ?: ""
-    val category = if (rawCategory.equals("BR", ignoreCase = true)) "BR" else "Custom"
-    val rawType = (data["type"] as? String) ?: (data["format"] as? String) ?: if (category == "BR") "Solo" else "1VS1"
-    val rawMode = (data["mode"] as? String) ?: if (category == "BR") "Esports Mode" else "Headshot"
-    val rawGun = (data["gun"] as? String) ?: "All"
+    val category = when {
+      rawCategory.equals("BR", ignoreCase = true) -> "BR"
+      rawCategory.equals("Skill Zone", ignoreCase = true) -> "Skill Zone"
+      else -> "Custom"
+    }
+    val rawType = (data["type"] as? String) ?: (data["format"] as? String) ?: when (category) {
+      "BR" -> "Solo"
+      "Skill Zone" -> ""
+      else -> "1VS1"
+    }
+    val rawMode = (data["mode"] as? String) ?: when (category) {
+      "BR" -> "Esports Mode"
+      "Skill Zone" -> ""
+      else -> "Headshot"
+    }
+    val rawGun = (data["gun"] as? String) ?: if (category == "Skill Zone") "" else "All"
     val rawGame = (data["game"] as? String) ?: (data["gameTitle"] as? String) ?: "Free Fire MAX"
     val rawDay = (data["day"] as? String) ?: (data["date"] as? String) ?: "Today"
     val rawTime = (data["time"] as? String) ?: "08:00 PM IST"
+    val rawDescription = (data["description"] as? String) ?: ""
 
     val payoutStr = data["payout"]?.toString() ?: data["prize"]?.toString() ?: data["prizePool"]?.toString() ?: "0"
     val prizePoolStr = data["prizePool"]?.toString() ?: data["prize"]?.toString() ?: payoutStr
@@ -482,6 +541,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
       game = rawGame,
       day = rawDay,
       time = rawTime,
+      description = rawDescription,
       category = category,
       prizePool = prizePoolStr,
       perKill = perKillStr,
@@ -507,10 +567,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         val allDocs = (snapProfiles?.documents ?: emptyList()) + (snapBrProfiles?.documents ?: emptyList()) + (snapMatches?.documents ?: emptyList())
         val realProfiles = allDocs
           .mapNotNull { doc -> mapFirestoreDocToCustomProfile(doc) }
+          .filter { !it.id.startsWith("demo_") && !it.id.startsWith("room_") && !it.id.startsWith("sample_") && !it.id.startsWith("fake_") }
           .distinctBy { it.id }
 
-        val previousProfiles = _firestoreCustomProfiles.value
-        val mergedProfiles = (realProfiles + previousProfiles).distinctBy { it.id }.sortedByDescending { it.createdAt }
+        val localPending = _firestoreCustomProfiles.value.filter { p -> 
+          !p.id.startsWith("demo_") && !p.id.startsWith("sample_") && !p.id.startsWith("fake_") && !p.id.startsWith("room_") && 
+          System.currentTimeMillis() - p.createdAt < 15000L 
+        }
+        val mergedProfiles = (realProfiles + localPending).distinctBy { it.id }.sortedByDescending { it.createdAt }
         _firestoreCustomProfiles.value = mergedProfiles
         recomputeApplications(_allCustomProfileApplicationsForAdmin.value)
       } catch (_: Exception) {}
@@ -522,11 +586,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     viewModelScope.launch(Dispatchers.IO) {
       try {
         val db = FirebaseFirestore.getInstance()
-        val fakeIds = listOf("room_ff_1v1_headshot", "room_cs_4v4_war", "room_br_solo_bermuda", "room_br_squad_kalahari")
+        val fakeIds = listOf("demo_room_1v1_lone_wolf", "demo_room_4v4_bermuda", "demo_candidate_app_1", "room_ff_1v1_headshot", "room_cs_4v4_war", "room_br_solo_bermuda", "room_br_squad_kalahari")
         for (fId in fakeIds) {
           try { db.collection("custom_profiles").document(fId).delete() } catch (_: Exception) {}
           try { db.collection("br_room_profiles").document(fId).delete() } catch (_: Exception) {}
           try { db.collection("custom_matches").document(fId).delete() } catch (_: Exception) {}
+          try { db.collection("custom_profile_applications").document(fId).delete() } catch (_: Exception) {}
         }
         val snapProfiles = try { db.collection("custom_profiles").get().await() } catch (_: Exception) { null }
         val snapBrProfiles = try { db.collection("br_room_profiles").get().await() } catch (_: Exception) { null }
@@ -535,10 +600,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         val allDocs = (snapProfiles?.documents ?: emptyList()) + (snapBrProfiles?.documents ?: emptyList()) + (snapMatches?.documents ?: emptyList())
         val realProfiles = allDocs
           .mapNotNull { doc -> mapFirestoreDocToCustomProfile(doc) }
+          .filter { !it.id.startsWith("demo_") && !it.id.startsWith("room_") && !it.id.startsWith("sample_") && !it.id.startsWith("fake_") }
           .distinctBy { it.id }
 
-        val previousProfiles = _firestoreCustomProfiles.value
-        val mergedProfiles = (realProfiles + previousProfiles).distinctBy { it.id }.sortedByDescending { it.createdAt }
+        val localPending = _firestoreCustomProfiles.value.filter { p -> 
+          !p.id.startsWith("demo_") && !p.id.startsWith("sample_") && !p.id.startsWith("fake_") && !p.id.startsWith("room_") && 
+          System.currentTimeMillis() - p.createdAt < 15000L 
+        }
+        val mergedProfiles = (realProfiles + localPending).distinctBy { it.id }.sortedByDescending { it.createdAt }
         _firestoreCustomProfiles.value = mergedProfiles
         recomputeApplications(_allCustomProfileApplicationsForAdmin.value)
       } catch (ex: Exception) {
@@ -846,6 +915,13 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           } else {
             0
           }
+          val updatedStatus = when {
+            com.example.data.model.MatchScheduleUtils.isMatchCompleted(existing.copy(date = date, time = time)) -> MatchStatus.COMPLETED
+            existing.status == MatchStatus.LIVE -> MatchStatus.LIVE
+            com.example.data.model.MatchScheduleUtils.isMatchDateToday(date) -> MatchStatus.OPEN
+            com.example.data.model.MatchScheduleUtils.isMatchDateTomorrowOrFuture(date) -> MatchStatus.UPCOMING
+            else -> existing.status
+          }
           val updated = existing.copy(
             name = finalName,
             gameTitle = gameTitle ?: existing.gameTitle,
@@ -857,6 +933,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             date = date,
             time = time,
             rules = rules,
+            status = updatedStatus,
             perKill = calculatedPerKill,
             bannerImageUrl = bannerImageUrl ?: existing.bannerImageUrl
           )
@@ -882,6 +959,13 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           val gameUid = (data["gameUid"] as? String) ?: (data["uid"] as? String) ?: ""
           val applicantUid = (data["applicantUid"] as? String) ?: ""
           val userAccountId = (data["userAccountId"] as? Long) ?: (data["userAccountId"] as? Number)?.toLong() ?: 0L
+          val level = (data["level"] as? Long)?.toInt() ?: (data["level"] as? Number)?.toInt() ?: 1
+          val email = data["email"] as? String ?: ""
+          val phone = data["phone"] as? String ?: ""
+          val prizeWon = (data["prizeWon"] as? Long)?.toInt() ?: (data["prizeWon"] as? Number)?.toInt() ?: 0
+          val prizeSent = (data["prizeSent"] as? Boolean) ?: false
+          val prizePosition = data["prizePosition"] as? String ?: ""
+          val prizeTransactionId = data["prizeTransactionId"] as? String ?: ""
           if (candidateName.isBlank() && gameUid.isBlank()) return@mapNotNull null
           MatchRegistration(
             id = id,
@@ -896,7 +980,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             roomId = data["roomId"] as? String ?: "",
             roomPassword = data["roomPassword"] as? String ?: "",
             applicantUid = applicantUid,
-            userAccountId = userAccountId
+            userAccountId = userAccountId,
+            level = level,
+            email = email,
+            phone = phone,
+            prizeWon = prizeWon,
+            prizeSent = prizeSent,
+            prizePosition = prizePosition,
+            prizeTransactionId = prizeTransactionId
           )
         }
         if (remoteList.isNotEmpty()) {
@@ -924,6 +1015,13 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
               val gameUid = (data["gameUid"] as? String) ?: (data["uid"] as? String) ?: ""
               val applicantUid = (data["applicantUid"] as? String) ?: ""
               val userAccountId = (data["userAccountId"] as? Long) ?: (data["userAccountId"] as? Number)?.toLong() ?: 0L
+              val level = (data["level"] as? Long)?.toInt() ?: (data["level"] as? Number)?.toInt() ?: 1
+              val email = data["email"] as? String ?: ""
+              val phone = data["phone"] as? String ?: ""
+              val prizeWon = (data["prizeWon"] as? Long)?.toInt() ?: (data["prizeWon"] as? Number)?.toInt() ?: 0
+              val prizeSent = (data["prizeSent"] as? Boolean) ?: false
+              val prizePosition = data["prizePosition"] as? String ?: ""
+              val prizeTransactionId = data["prizeTransactionId"] as? String ?: ""
               if (candidateName.isBlank() && gameUid.isBlank()) return@mapNotNull null
               MatchRegistration(
                 id = id,
@@ -938,7 +1036,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
                 roomId = data["roomId"] as? String ?: "",
                 roomPassword = data["roomPassword"] as? String ?: "",
                 applicantUid = applicantUid,
-                userAccountId = userAccountId
+                userAccountId = userAccountId,
+                level = level,
+                email = email,
+                phone = phone,
+                prizeWon = prizeWon,
+                prizeSent = prizeSent,
+                prizePosition = prizePosition,
+                prizeTransactionId = prizeTransactionId
               )
             }
             if (remoteList.isNotEmpty()) {
@@ -1012,6 +1117,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         android.util.Log.w("TournamentViewModel", "Failed to sync room credentials to Firestore: ${e.message}")
       }
       _uiEvents.emit(UiEvent.ShowSnackbar("Room ID ($roomId) and Password broadcasted to candidates!"))
+      com.example.utils.InAppNotificationManager.addNotification(
+        getApplication(),
+        "Room ID & Pass Broadcasted",
+        "Free Fire MAX Room ID: $roomId, Password: $password for Match #$matchId. Enter custom room now!",
+        com.example.data.model.NotificationType.MATCH
+      )
       onComplete()
     }
   }
@@ -1064,6 +1175,11 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         if (isDaily && calculatedPerKill > 0) {
           prizeList.add(PrizeBreakdown("Per Kill", calculatedPerKill))
         }
+        val initialStatus = if (com.example.data.model.MatchScheduleUtils.isMatchDateToday(date)) {
+          MatchStatus.OPEN
+        } else {
+          MatchStatus.UPCOMING
+        }
         val newMatch = MatchItem(
           id = 0,
           matchNumber = nextNumber,
@@ -1078,7 +1194,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           time = time,
           rankRequirement = "Level 20+",
           region = "India",
-          status = MatchStatus.OPEN,
+          status = initialStatus,
           format = format,
           mapName = mapName,
           rules = rules,
@@ -1092,6 +1208,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         )
         repository.createMatch(newMatch)
         _uiEvents.emit(UiEvent.ShowSnackbar("Tournament Match #$nextNumber created successfully!"))
+        com.example.utils.InAppNotificationManager.addNotification(
+          getApplication(),
+          "New Match Announced",
+          "Free Fire MAX $category Match #$nextNumber is now open! Prize Pool ₹$prizePool. Register now.",
+          com.example.data.model.NotificationType.MATCH
+        )
         onSuccess()
       } catch (e: Exception) {
         android.util.Log.e("ViewModel", "Failed to create match", e)
@@ -1137,6 +1259,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           }
         }
         val isHost = submittedBy.equals("Host", ignoreCase = true)
+        val docRef = FirebaseFirestore.getInstance().collection("custom_profile_applications").document(applicationId)
+        val snapshot = try { docRef.get().await() } catch (_: Exception) { null }
+        val wasHostResultSubmitted = snapshot?.getBoolean("isHostResultSubmitted") ?: false
+        val wasCandidateResultSubmitted = snapshot?.getBoolean("isCandidateResultSubmitted") ?: false
+        val roomName = snapshot?.getString("profileName")?.takeIf { it.isNotBlank() } ?: "Custom Room"
+        val candidateDisplayName = snapshot?.getString("name")?.takeIf { it.isNotBlank() } 
+            ?: (snapshot?.getString("uid")?.takeIf { it.isNotBlank() }?.let { "UID $it" } ?: "Candidate")
+
         val updateMap = hashMapOf<String, Any>(
           "resultScreenshot" to finalUrl,
           "winnerName" to winnerName,
@@ -1156,10 +1286,30 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           updateMap["candidateWinnerUid"] = winnerUid
           updateMap["isCandidateResultSubmitted"] = true
         }
-        FirebaseFirestore.getInstance().collection("custom_profile_applications")
-          .document(applicationId)
-          .update(updateMap)
-          .await()
+        docRef.update(updateMap).await()
+
+        // 1. Give mobile notification to Host when Candidate submits match result first
+        if (!isHost && !wasHostResultSubmitted) {
+          try {
+            val notifTitle = "Match Result Submitted by Candidate!"
+            val notifMsg = "Your candidate ($candidateDisplayName) has submitted their match result for '$roomName'. Now it's your turn! Please upload your result screenshot to verify the winner and claim your payout."
+            NotificationManagerHelper.showImmediateNotification(getApplication(), notifTitle, notifMsg)
+          } catch (e: Exception) {
+            android.util.Log.e("ViewModel", "Host result notification error", e)
+          }
+        }
+
+        // 2. Give mobile notification to Candidate when Host submits match result first
+        if (isHost && !wasCandidateResultSubmitted) {
+          try {
+            val notifTitle = "Match Result Submitted by Host!"
+            val notifMsg = "The host has submitted their match result for '$roomName'. Now it's your turn! Please upload your result screenshot to verify the winner and claim your payout."
+            NotificationManagerHelper.showImmediateNotification(getApplication(), notifTitle, notifMsg)
+          } catch (e: Exception) {
+            android.util.Log.e("ViewModel", "Candidate result notification error", e)
+          }
+        }
+
         _uiEvents.emit(UiEvent.ShowSnackbar(if (isHost) "Host match result submitted successfully!" else "Candidate match result submitted successfully!"))
         onComplete()
       } catch (e: Exception) {
@@ -1191,6 +1341,15 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             android.util.Log.e("FirebaseStorage", "Failed to upload report media", e)
           }
         }
+        val isHost = submittedBy.equals("Host", ignoreCase = true)
+        val docRef = FirebaseFirestore.getInstance().collection("custom_profile_applications").document(applicationId)
+        val snapshot = try { docRef.get().await() } catch (_: Exception) { null }
+        val wasHostResultSubmitted = snapshot?.getBoolean("isHostResultSubmitted") ?: false
+        val wasCandidateResultSubmitted = snapshot?.getBoolean("isCandidateResultSubmitted") ?: false
+        val roomName = snapshot?.getString("profileName")?.takeIf { it.isNotBlank() } ?: "Custom Room"
+        val candidateDisplayName = snapshot?.getString("name")?.takeIf { it.isNotBlank() } 
+            ?: (snapshot?.getString("uid")?.takeIf { it.isNotBlank() }?.let { "UID $it" } ?: "Candidate")
+
         val updateMap = hashMapOf<String, Any>(
           "reportReason" to reasons,
           "reportDescription" to description,
@@ -1198,10 +1357,30 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           "reportSubmittedBy" to submittedBy,
           "isReported" to true
         )
-        FirebaseFirestore.getInstance().collection("custom_profile_applications")
-          .document(applicationId)
-          .update(updateMap)
-          .await()
+        docRef.update(updateMap).await()
+
+        // 1. Give mobile notification to Host when Candidate submits match report first
+        if (!isHost && !wasHostResultSubmitted) {
+          try {
+            val notifTitle = "Match Report Submitted by Candidate!"
+            val notifMsg = "Your candidate ($candidateDisplayName) has submitted a match report for '$roomName'. Now it's your turn! Please upload your match scoreboard screenshot to verify and resolve the match."
+            NotificationManagerHelper.showImmediateNotification(getApplication(), notifTitle, notifMsg)
+          } catch (e: Exception) {
+            android.util.Log.e("ViewModel", "Host report notification error", e)
+          }
+        }
+
+        // 2. Give mobile notification to Candidate when Host submits match report first
+        if (isHost && !wasCandidateResultSubmitted) {
+          try {
+            val notifTitle = "Match Report Submitted by Host!"
+            val notifMsg = "The host has submitted a match report for '$roomName'. Now it's your turn! Please upload your match scoreboard screenshot to verify and resolve the match."
+            NotificationManagerHelper.showImmediateNotification(getApplication(), notifTitle, notifMsg)
+          } catch (e: Exception) {
+            android.util.Log.e("ViewModel", "Candidate report notification error", e)
+          }
+        }
+
         _uiEvents.emit(UiEvent.ShowSnackbar("Report submitted. Admin will review the evidence."))
         onComplete()
       } catch (e: Exception) {
@@ -1249,11 +1428,13 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           .await()
 
         repository.creditWinningAmountToUser(winnerUid, amount)
+        refreshWalletTransactions()
         _uiEvents.emit(UiEvent.ShowSnackbar("₹$amount successfully sent to winner (UID: $winnerUid)!"))
         onSuccess()
       } catch (e: Exception) {
         android.util.Log.e("AdminError", "Failed to send winning amount", e)
         repository.creditWinningAmountToUser(winnerUid, amount)
+        refreshWalletTransactions()
         _uiEvents.emit(UiEvent.ShowSnackbar("Winning amount of ₹$amount credited to wallet!"))
         onSuccess()
       }
@@ -1279,11 +1460,13 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           .await()
 
         repository.creditWinningAmountToUser(targetUid, amount)
+        refreshWalletTransactions()
         _uiEvents.emit(UiEvent.ShowSnackbar("₹$amount refunded to UID: $targetUid ($reason)"))
         onSuccess()
       } catch (e: Exception) {
         android.util.Log.e("AdminError", "Failed to process refund", e)
         repository.creditWinningAmountToUser(targetUid, amount)
+        refreshWalletTransactions()
         _uiEvents.emit(UiEvent.ShowSnackbar("Refund of ₹$amount credited to player wallet!"))
         onSuccess()
       }
@@ -1397,9 +1580,58 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     )
   }
 
+  fun loginWithGoogle(
+    name: String = "Google Gamer",
+    email: String = "gamer@gmail.com",
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      _isAuthLoading.value = true
+      _authError.value = null
+      val result = repository.loginOrRegisterGoogleUser(name, email)
+      _isAuthLoading.value = false
+      result.onSuccess { account ->
+        val prefs = app.getSharedPreferences("app_auth_state", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("has_user_logged_in", true).apply()
+        _uiEvents.emit(UiEvent.ShowSnackbar("Welcome, ${account.name}! Google sign-in successful."))
+        refreshWalletTransactions()
+        onSuccess()
+      }.onFailure { ex ->
+        val msg = ex.message ?: "Google Sign-In failed."
+        _authError.value = msg
+        onError(msg)
+      }
+    }
+  }
+
+  fun sendPasswordReset(
+    email: String,
+    onSuccess: (String) -> Unit = {},
+    onError: (String) -> Unit = {}
+  ) {
+    val clean = email.trim().lowercase()
+    if (clean.isBlank() || !clean.contains("@")) {
+      onError("Please enter a valid email address.")
+      return
+    }
+    viewModelScope.launch {
+      try {
+        FirebaseAuth.getInstance().sendPasswordResetEmail(clean).await()
+        _uiEvents.emit(UiEvent.ShowSnackbar("Password reset link sent to $clean"))
+        onSuccess("Password reset link sent to $clean. Please check your inbox.")
+      } catch (e: Exception) {
+        val msg = e.message ?: "Failed to send reset email. Please verify the email."
+        onError(msg)
+      }
+    }
+  }
+
   fun continueAsGuest(onSuccess: () -> Unit = {}) {
     viewModelScope.launch {
       _isAuthLoading.value = true
+      val prefs = app.getSharedPreferences("app_auth_state", android.content.Context.MODE_PRIVATE)
+      prefs.edit().putBoolean("has_user_logged_in", true).apply()
       repository.continueAsGuest()
       _isAuthLoading.value = false
       _uiEvents.emit(UiEvent.ShowSnackbar("Logged in as Guest"))
@@ -1508,7 +1740,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     val userSpecificMatches = rawMatches.map { match ->
       match.copy(isJoined = registeredIds.contains(match.id))
     }
-    userSpecificMatches.filter { match ->
+    val filtered = userSpecificMatches.filter { match ->
       val matchesQuery = query.isBlank() ||
         match.name.contains(query, ignoreCase = true) ||
         match.gameTitle.contains(query, ignoreCase = true) ||
@@ -1525,13 +1757,19 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
 
       val matchesStatus = when (status) {
         "All" -> true
-        "Upcoming" -> match.status == com.example.data.model.MatchStatus.UPCOMING || match.status == com.example.data.model.MatchStatus.OPEN || match.status == com.example.data.model.MatchStatus.FAST_FILLING
-        "Ongoing" -> match.status == com.example.data.model.MatchStatus.LIVE
-        "Completed" -> match.status == com.example.data.model.MatchStatus.COMPLETED
+        "Ongoing" -> com.example.data.model.MatchScheduleUtils.isMatchOngoing(match)
+        "Upcoming" -> com.example.data.model.MatchScheduleUtils.isMatchUpcoming(match)
+        "Completed" -> com.example.data.model.MatchScheduleUtils.isMatchCompleted(match)
         else -> true
       }
 
       matchesQuery && matchesCategory && matchesStatus
+    }
+
+    when (status) {
+      "Upcoming" -> filtered.sortedBy { com.example.data.model.MatchScheduleUtils.getMatchTimestamp(it) }
+      "Completed" -> filtered.sortedByDescending { com.example.data.model.MatchScheduleUtils.getMatchTimestamp(it) }
+      else -> filtered.sortedBy { com.example.data.model.MatchScheduleUtils.getMatchTimestamp(it) }
     }
   }.stateIn(
     scope = viewModelScope,
@@ -1614,6 +1852,9 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     candidateName: String = "",
     phoneOrEmail: String = "",
     paymentMethod: String = "Wallet",
+    level: Int = 0,
+    email: String = "",
+    phone: String = "",
     onComplete: (Boolean) -> Unit = {}
   ) {
     viewModelScope.launch {
@@ -1623,13 +1864,62 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         entryFee = entryFee,
         candidateName = candidateName,
         phoneOrEmail = phoneOrEmail,
-        paymentMethod = paymentMethod
+        paymentMethod = paymentMethod,
+        level = level,
+        email = email,
+        phone = phone
       )
       if (success) {
         _uiEvents.emit(UiEvent.ShowSnackbar("Successfully joined Match! Registered with Game UID: $inGameUid"))
+        com.example.utils.InAppNotificationManager.addNotification(
+          getApplication(),
+          "Match Registration Confirmed",
+          "You joined Match #$matchId with Free Fire MAX UID: $inGameUid. Entry fee ₹$entryFee deducted.",
+          com.example.data.model.NotificationType.MATCH
+        )
         onComplete(true)
       } else {
         _uiEvents.emit(UiEvent.ShowSnackbar("Insufficient wallet balance! Please add funds in the User tab."))
+        onComplete(false)
+      }
+    }
+  }
+
+  fun sendCandidatePrizeMoney(
+    registration: MatchRegistration,
+    amount: Int,
+    positionOrNote: String,
+    onComplete: (Boolean) -> Unit = {}
+  ) {
+    viewModelScope.launch {
+      try {
+        val success = repository.sendCandidatePrizeMoney(
+          registrationId = registration.id,
+          matchId = registration.matchId,
+          matchTitle = registration.matchTitle,
+          candidateName = registration.candidateName,
+          gameUid = registration.gameUid,
+          userAccountId = registration.userAccountId,
+          applicantUid = registration.applicantUid,
+          amount = amount,
+          positionOrNote = positionOrNote
+        )
+        if (success) {
+          _uiEvents.emit(UiEvent.ShowSnackbar("₹$amount Prize Money sent to ${registration.candidateName} successfully!"))
+          com.example.utils.InAppNotificationManager.addNotification(
+            getApplication(),
+            "Match Prize Awarded! 🏆",
+            "Congratulations ${registration.candidateName}! ₹$amount prize money for ${registration.matchTitle} ($positionOrNote) has been credited to your wallet.",
+            com.example.data.model.NotificationType.WALLET
+          )
+          onComplete(true)
+        } else {
+          _uiEvents.emit(UiEvent.ShowSnackbar("Failed to send prize money. Please try again."))
+          onComplete(false)
+        }
+      } catch (e: Exception) {
+        android.util.Log.e("TournamentViewModel", "Error sending candidate prize: ${e.message}", e)
+        _uiEvents.emit(UiEvent.ShowSnackbar("Error: ${e.message}"))
         onComplete(false)
       }
     }
@@ -1639,6 +1929,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     viewModelScope.launch {
       repository.cancelMatchJoin(matchId, entryFee)
       _uiEvents.emit(UiEvent.ShowSnackbar("Registration cancelled. Entry fee ₹$entryFee refunded to wallet."))
+      com.example.utils.InAppNotificationManager.addNotification(
+        getApplication(),
+        "Match Registration Cancelled",
+        "Registration for Match #$matchId was cancelled. ₹$entryFee entry fee refunded to your wallet.",
+        com.example.data.model.NotificationType.WALLET
+      )
     }
   }
 
@@ -1653,7 +1949,13 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
   }
 
 
-  fun updateApplicationStatus(applicationId: String, profileId: String, status: String) {
+  fun updateApplicationStatus(
+    applicationId: String,
+    profileId: String,
+    status: String,
+    newScheduledDate: String? = null,
+    newScheduledTime: String? = null
+  ) {
     viewModelScope.launch {
       val db = FirebaseFirestore.getInstance()
       val appRef = db.collection("custom_profile_applications").document(applicationId)
@@ -1669,7 +1971,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             profileRefBr to transaction.get(profileRefBr)
           }
 
-          transaction.update(appRef, "status", status)
+          val appUpdates = hashMapOf<String, Any>("status" to status)
+          if (!newScheduledDate.isNullOrBlank()) {
+            appUpdates["scheduledDate"] = newScheduledDate
+          }
+          if (!newScheduledTime.isNullOrBlank()) {
+            appUpdates["scheduledTime"] = newScheduledTime
+          }
+          transaction.update(appRef, appUpdates as Map<String, Any>)
 
           if (profileDoc.exists()) {
             val updates = hashMapOf<String, Any>()
@@ -1677,6 +1986,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
               updates["hasAccepted"] = true
               val currentCandidates = profileDoc.getLong("candidateCount")?.toInt() ?: 0
               updates["isLocked"] = (currentCandidates >= 7)
+              if (!newScheduledDate.isNullOrBlank()) {
+                updates["day"] = newScheduledDate
+              }
+              if (!newScheduledTime.isNullOrBlank()) {
+                updates["time"] = newScheduledTime
+              }
             }
             if (updates.isNotEmpty()) {
               transaction.update(profileRef, updates)
@@ -1685,7 +2000,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           null
         }.await()
 
-        _uiEvents.emit(UiEvent.ShowSnackbar("Application marked as $status"))
+        val msg = if (!newScheduledDate.isNullOrBlank() && !newScheduledTime.isNullOrBlank()) {
+          "Application accepted & match rescheduled to $newScheduledDate at $newScheduledTime"
+        } else {
+          "Application marked as $status"
+        }
+        _uiEvents.emit(UiEvent.ShowSnackbar(msg))
       } catch (e: Exception) {
         _uiEvents.emit(UiEvent.ShowSnackbar("Failed to update status: ${e.message}"))
       }
@@ -1853,8 +2173,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             val hostPhone = snapshot.getString("hostPhone")?.takeIf { it.isNotBlank() } ?: profile.hostPhone
             val hostEmail = snapshot.getString("hostEmail")?.takeIf { it.isNotBlank() } ?: profile.hostEmail
 
-            val candidateEmail = curAccount?.email?.takeIf { it.isNotBlank() } ?: (if (effectivePhone.contains("@")) effectivePhone else "")
-            val candidatePhone = if (!effectivePhone.contains("@")) effectivePhone else curAccount?.phone ?: ""
+            val fbUser = FirebaseAuth.getInstance().currentUser
+            val candidateEmail = curAccount?.email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@tourneymatch.com", ignoreCase = true) }
+              ?: fbUser?.email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@tourneymatch.com", ignoreCase = true) }
+              ?: (if (effectivePhone.contains("@")) effectivePhone else "")
+            val candidatePhone = if (!effectivePhone.contains("@") && effectivePhone.isNotBlank()) effectivePhone
+              else curAccount?.phone?.trim()?.takeIf { it.isNotBlank() }
+              ?: fbUser?.phoneNumber?.trim()?.takeIf { it.isNotBlank() }
+              ?: ""
 
             val application = hashMapOf(
               "profileId" to profile.id,
@@ -1889,9 +2215,15 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             )
           }
           // Direct fallback write
+          val fbUser = FirebaseAuth.getInstance().currentUser
+          val candidateEmail = curAccount?.email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@tourneymatch.com", ignoreCase = true) }
+            ?: fbUser?.email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@tourneymatch.com", ignoreCase = true) }
+            ?: (if (effectivePhone.contains("@")) effectivePhone else "")
+          val candidatePhone = if (!effectivePhone.contains("@") && effectivePhone.isNotBlank()) effectivePhone
+            else curAccount?.phone?.trim()?.takeIf { it.isNotBlank() }
+            ?: fbUser?.phoneNumber?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
           val fallbackHostUid = profile.hostUid.takeIf { it.isNotBlank() } ?: profile.uid
-          val candidateEmail = curAccount?.email?.takeIf { it.isNotBlank() } ?: (if (effectivePhone.contains("@")) effectivePhone else "")
-          val candidatePhone = if (!effectivePhone.contains("@")) effectivePhone else curAccount?.phone ?: ""
           val application = hashMapOf(
             "profileId" to profile.id,
             "profileName" to profile.name,
@@ -1933,8 +2265,14 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           }
         }
 
-        val candEmail = curAccount?.email?.takeIf { it.isNotBlank() } ?: (if (effectivePhone.contains("@")) effectivePhone else "")
-        val candPhone = if (!effectivePhone.contains("@")) effectivePhone else curAccount?.phone ?: ""
+        val fbUser = FirebaseAuth.getInstance().currentUser
+        val candEmail = curAccount?.email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@tourneymatch.com", ignoreCase = true) }
+          ?: fbUser?.email?.trim()?.takeIf { it.isNotBlank() && !it.endsWith("@tourneymatch.com", ignoreCase = true) }
+          ?: (if (effectivePhone.contains("@")) effectivePhone else "")
+        val candPhone = if (!effectivePhone.contains("@") && effectivePhone.isNotBlank()) effectivePhone
+          else curAccount?.phone?.trim()?.takeIf { it.isNotBlank() }
+          ?: fbUser?.phoneNumber?.trim()?.takeIf { it.isNotBlank() }
+          ?: ""
 
         // Optimistic update
         val optimisticApp = com.example.data.model.CustomProfileApplication(
@@ -2041,6 +2379,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     type: String,
     mode: String,
     gun: String,
+    description: String = "",
     imageUriStr: String,
     onSuccess: () -> Unit
   ) {
@@ -2061,6 +2400,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
           type = type,
           mode = mode,
           gun = gun,
+          description = description,
           imageUriStr = imageUriStr
         )
         val updatedList = listOf(created) + _firestoreCustomProfiles.value
@@ -2090,6 +2430,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     type: String,
     mode: String,
     gun: String,
+    description: String = "",
     imageUriStr: String,
     existingImageUrl: String,
     onSuccess: () -> Unit
@@ -2111,6 +2452,7 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         type = type,
         mode = mode,
         gun = gun,
+        description = description,
         imageUriStr = imageUriStr,
         existingImageUrl = existingImageUrl
       )
@@ -2130,7 +2472,8 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
             time = time,
             type = type,
             mode = mode,
-            gun = gun
+            gun = gun,
+            description = description
           )
         } else it
       }
@@ -2171,26 +2514,30 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
       repository.updateUserProfile(updated)
       
       // Update Firestore user document if logged in
-      val currentAuthUid = try {
-        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-      } catch (_: Exception) { null }
-      if (!currentAuthUid.isNullOrBlank()) {
-        try {
+      try {
+        val currentAuthUid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+          ?: repository.ensureFirebaseAuth()
+        if (currentAuthUid.isNotBlank()) {
           val updateMap: Map<String, Any> = mapOf(
             "fullName" to name.trim(),
             "name" to name.trim(),
             "gameUid" to uid.trim(),
             "uid" to uid.trim(),
             "level" to finalRank,
-            "rank" to finalRank
+            "rank" to finalRank,
+            "region" to region.trim(),
+            "bio" to bio.trim(),
+            "avatarId" to avatarId,
+            "walletBalance" to current.walletBalance,
+            "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
           )
-          FirebaseFirestore.getInstance().collection("users").document(currentAuthUid).update(updateMap).await()
-        } catch (e: Exception) {
-          android.util.Log.w("TournamentViewModel", "Error updating firestore user profile: ${e.message}")
+          FirebaseFirestore.getInstance().collection("users").document(currentAuthUid).set(updateMap, com.google.firebase.firestore.SetOptions.merge()).await()
         }
+      } catch (e: Exception) {
+        android.util.Log.w("TournamentViewModel", "Error updating firestore user profile: ${e.message}")
       }
 
-      _uiEvents.emit(UiEvent.ShowSnackbar("Profile updated successfully!"))
+      _uiEvents.emit(UiEvent.ShowSnackbar("Profile saved & synchronized with Firebase!"))
       onSuccess()
     }
   }
@@ -2209,14 +2556,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
   fun addWalletBalance(amount: Int) {
     viewModelScope.launch {
       repository.addWalletBalance(amount)
-      val newTx = WalletTransaction(
-        title = "Added Funds via UPI",
-        amount = amount,
-        type = "CREDIT",
-        date = "Just now",
-        status = "Completed"
+      refreshWalletTransactions()
+      addInAppNotification(
+        "Funds Added to Wallet",
+        "₹$amount deposited into your esports wallet successfully.",
+        com.example.data.model.NotificationType.WALLET
       )
-      _walletTransactions.value = listOf(newTx) + _walletTransactions.value
       _uiEvents.emit(UiEvent.ShowSnackbar("Added ₹$amount to wallet successfully!"))
     }
   }
@@ -2226,15 +2571,12 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
     viewModelScope.launch {
       val res = repository.withdrawWalletBalance(amount, upiId)
       if (res.isSuccess) {
-        val newTx = WalletTransaction(
-          title = "Withdrawal to $upiId",
-          amount = amount,
-          type = "DEBIT",
-          date = "Just now",
-          status = "Completed",
-          upiId = upiId
+        refreshWalletTransactions()
+        addInAppNotification(
+          "Withdrawal Processed",
+          "₹$amount withdrawn to UPI ID: $upiId. Funds sent directly to bank.",
+          com.example.data.model.NotificationType.WALLET
         )
-        _walletTransactions.value = listOf(newTx) + _walletTransactions.value
         _uiEvents.emit(UiEvent.ShowSnackbar("₹$amount withdrawn to $upiId successfully!"))
         onResult(true, "Withdrawal successful!")
       } else {
@@ -2243,6 +2585,124 @@ class TournamentViewModel(private val app: Application) : AndroidViewModel(app) 
         onResult(false, err)
       }
     }
+  }
+
+  // In-App Notifications
+  val inAppNotifications: StateFlow<List<com.example.data.model.InAppNotification>> =
+    com.example.utils.InAppNotificationManager.notifications
+  val unreadNotificationsCount: StateFlow<Int> =
+    com.example.utils.InAppNotificationManager.unreadCount
+
+  fun markNotificationAsRead(id: String) {
+    com.example.utils.InAppNotificationManager.markAsRead(getApplication(), id)
+  }
+
+  fun markAllNotificationsAsRead() {
+    com.example.utils.InAppNotificationManager.markAllAsRead(getApplication())
+  }
+
+  fun clearAllNotifications() {
+    com.example.utils.InAppNotificationManager.clearAll(getApplication())
+  }
+
+  fun deleteNotification(id: String) {
+    com.example.utils.InAppNotificationManager.deleteNotification(getApplication(), id)
+  }
+
+  fun addInAppNotification(
+    title: String,
+    message: String,
+    type: com.example.data.model.NotificationType = com.example.data.model.NotificationType.SYSTEM
+  ) {
+    com.example.utils.InAppNotificationManager.addNotification(getApplication(), title, message, type)
+  }
+
+  fun startObservingApplicationChat(applicationId: String) {
+    chatListenerRegistration?.remove()
+    chatListenerRegistration = null
+    _activeChatMessages.value = emptyList()
+    if (applicationId.isBlank()) return
+    try {
+      chatListenerRegistration = FirebaseFirestore.getInstance()
+        .collection("custom_profile_applications")
+        .document(applicationId)
+        .collection("chat_messages")
+        .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.ASCENDING)
+        .addSnapshotListener { snapshot, error ->
+          if (error != null) {
+            android.util.Log.w("TournamentViewModel", "Chat listen error: ${error.message}")
+            return@addSnapshotListener
+          }
+          if (snapshot != null) {
+            val msgs = snapshot.documents.map { doc ->
+              val data = doc.data ?: emptyMap()
+              com.example.data.model.CustomRoomChatMessage(
+                id = doc.id,
+                applicationId = data["applicationId"] as? String ?: applicationId,
+                profileId = data["profileId"] as? String ?: "",
+                senderRole = data["senderRole"] as? String ?: "",
+                senderUid = data["senderUid"] as? String ?: "",
+                senderName = data["senderName"] as? String ?: "",
+                text = data["text"] as? String ?: "",
+                timestamp = (data["timestamp"] as? Number)?.toLong() ?: 0L
+              )
+            }
+            _activeChatMessages.value = msgs
+          }
+        }
+    } catch (e: Exception) {
+      android.util.Log.w("TournamentViewModel", "Failed to start chat listener: ${e.message}")
+    }
+  }
+
+  fun stopObservingApplicationChat() {
+    chatListenerRegistration?.remove()
+    chatListenerRegistration = null
+    _activeChatMessages.value = emptyList()
+  }
+
+  fun sendApplicationChatMessage(
+    application: com.example.data.model.CustomProfileApplication,
+    senderRole: String,
+    text: String
+  ) {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || application.id.isBlank()) return
+    viewModelScope.launch {
+      try {
+        val currentAuthUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+        val curAccount = (authStatus.value as? AuthStatus.LoggedIn)?.account
+        val curUserProfile = userProfile.value
+        val senderName = if (senderRole.equals("Candidate", ignoreCase = true)) {
+          application.candidateName.ifBlank { curAccount?.username?.ifBlank { curAccount.name } ?: curUserProfile.name.ifBlank { "Candidate" } }
+        } else {
+          curAccount?.username?.ifBlank { curAccount.name } ?: application.hostActualName.ifBlank { curUserProfile.name.ifBlank { "Host" } }
+        }
+        val payload = hashMapOf(
+          "applicationId" to application.id,
+          "profileId" to application.profileId,
+          "senderRole" to senderRole,
+          "senderUid" to currentAuthUid.ifBlank { curAccount?.gameUid ?: curUserProfile.uid },
+          "senderName" to senderName,
+          "text" to trimmed,
+          "timestamp" to System.currentTimeMillis()
+        )
+        FirebaseFirestore.getInstance()
+          .collection("custom_profile_applications")
+          .document(application.id)
+          .collection("chat_messages")
+          .add(payload)
+          .await()
+      } catch (e: Exception) {
+        _uiEvents.emit(UiEvent.ShowSnackbar("Failed to send message: ${e.message}"))
+      }
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    customAppsListenerRegistration?.remove()
+    chatListenerRegistration?.remove()
   }
 }
 

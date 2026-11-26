@@ -2,6 +2,7 @@ package com.example.ui.custom
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.platform.LocalConfiguration
 
 import androidx.compose.animation.AnimatedVisibility
@@ -12,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -53,6 +56,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.ui.window.Dialog
@@ -68,6 +73,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -103,41 +109,25 @@ import com.example.ui.components.AppHeader
 import com.example.ui.components.AppSearchBar
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.ElectricIndigo
+import com.example.ui.theme.RuleHighlightRedDark
+import com.example.ui.theme.RuleHighlightRedLight
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TrophyGold
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Warning
+import com.example.data.model.MatchScheduleUtils
+import com.example.data.model.isAcceptedByHost
+import com.example.data.model.isHostedBy
 import com.example.ui.viewmodel.TournamentViewModel
+import com.example.worker.NotificationManagerHelper
 
-fun isProfileExpired(day: String, time: String): Boolean {
-    val format = java.text.SimpleDateFormat("d MMM h:mm a", java.util.Locale.US)
-    val currentCal = java.util.Calendar.getInstance()
-    val currentYear = currentCal.get(java.util.Calendar.YEAR)
-    
-    try {
-        val trimmed = day.trim()
-        val resolvedDay = when {
-            trimmed.startsWith("Today, ", ignoreCase = true) -> trimmed.substringAfter("Today, ").trim()
-            trimmed.startsWith("Tomorrow, ", ignoreCase = true) -> trimmed.substringAfter("Tomorrow, ").trim()
-            trimmed.equals("today", ignoreCase = true) -> java.text.SimpleDateFormat("d MMM", java.util.Locale.US).format(currentCal.time)
-            trimmed.equals("tomorrow", ignoreCase = true) -> {
-                val cal = java.util.Calendar.getInstance()
-                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                java.text.SimpleDateFormat("d MMM", java.util.Locale.US).format(cal.time)
-            }
-            else -> trimmed
-        }
-        val date = format.parse("$resolvedDay $time")
-        if (date != null) {
-            val profileCal = java.util.Calendar.getInstance()
-            profileCal.time = date
-            profileCal.set(java.util.Calendar.YEAR, currentYear)
-            
-            // Allow a 60-minute match completion grace period before marking expired
-            return profileCal.timeInMillis + (60 * 60 * 1000L) < currentCal.timeInMillis
-        }
-    } catch (_: Exception) {
-    }
-    return false
+fun isProfileExpired(
+  day: String,
+  time: String,
+  nowMillis: Long = System.currentTimeMillis()
+): Boolean {
+  return MatchScheduleUtils.isCustomProfileExpired(day, time, nowMillis)
 }
 
 @Composable
@@ -157,6 +147,7 @@ fun CustomScreen(
   val allAdminApps by viewModel.allCustomProfileApplicationsForAdmin.collectAsStateWithLifecycle()
   val authStatus by viewModel.authStatus.collectAsStateWithLifecycle()
   val activeAccount = (authStatus as? com.example.data.model.AuthStatus.LoggedIn)?.account
+  val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
 
   var showCreateDialog by remember { mutableStateOf(false) }
   var profileToDelete by remember { mutableStateOf<CustomProfile?>(null) }
@@ -169,39 +160,40 @@ fun CustomScreen(
   var expiredProfileToManage by remember { mutableStateOf<CustomProfile?>(null) }
   var adminInspectionCandidatesProfile by remember { mutableStateOf<CustomProfile?>(null) }
   var adminInspectionResultsProfile by remember { mutableStateOf<CustomProfile?>(null) }
+  var showAdminDashboard by remember { mutableStateOf(false) }
+  var appForCandidateChat by remember { mutableStateOf<CustomProfileApplication?>(null) }
+  val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
   
   var selectedFreeFireFilter by remember { mutableStateOf("Custom") }
   var myRoomSelectedTab by remember { androidx.compose.runtime.mutableIntStateOf(0) }
   
   val currentAuthUid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+  val context = androidx.compose.ui.platform.LocalContext.current
 
-  fun isProfileHost(profile: CustomProfile): Boolean {
-    if (isAdmin) return true
-    val activeGameUid = activeAccount?.gameUid?.trim()?.takeIf { it.isNotBlank() } ?: userProfile.uid.trim()
-    val activePhone = activeAccount?.phone?.filter { it.isDigit() }?.takeIf { it.isNotBlank() } ?: ""
-    val activeUsername = activeAccount?.username?.trim()?.takeIf { it.isNotBlank() } ?: userProfile.name.trim()
-
-    if (activeGameUid.isNotBlank() && (
-        profile.uid.equals(activeGameUid, ignoreCase = true) ||
-        profile.hostUid.equals(activeGameUid, ignoreCase = true) ||
-        profile.hostGameUid.equals(activeGameUid, ignoreCase = true)
-    )) {
-      return true
+  var currentTimeMillis by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+  androidx.compose.runtime.LaunchedEffect(Unit) {
+    while (true) {
+      kotlinx.coroutines.delay(15_000L)
+      currentTimeMillis = System.currentTimeMillis()
     }
-    if (currentAuthUid.isNotBlank() && profile.hostUid.isNotBlank() && profile.hostUid == currentAuthUid) {
-      return true
-    }
-    if (activePhone.isNotBlank() && profile.hostPhone.filter { it.isDigit() }.isNotBlank() && profile.hostPhone.filter { it.isDigit() } == activePhone) {
-      return true
-    }
-    if (activeUsername.isNotBlank() && (profile.hostActualName.equals(activeUsername, ignoreCase = true) || profile.name.equals(activeUsername, ignoreCase = true))) {
-      return true
-    }
-    return false
   }
 
-  val filteredProfiles = remember(firestoreProfiles, searchQuery, selectedFreeFireFilter, currentAuthUid, userProfile, activeAccount, myRoomSelectedTab, isAdmin) {
-    var result = firestoreProfiles
+  fun isProfileHost(profile: CustomProfile): Boolean {
+    return profile.isHostedBy(currentAuthUid, activeAccount, userProfile)
+  }
+
+  val myExpiredProfiles = remember(firestoreProfiles, currentAuthUid, userProfile, activeAccount, currentTimeMillis) {
+    firestoreProfiles.filter { profile ->
+      !profile.id.startsWith("demo_") && !profile.id.startsWith("sample_") && !profile.id.startsWith("fake_") && !profile.id.startsWith("room_") &&
+      isProfileHost(profile) &&
+      isProfileExpired(profile.day, profile.time, currentTimeMillis)
+    }
+  }
+
+  val filteredProfiles = remember(firestoreProfiles, searchQuery, selectedFreeFireFilter, currentAuthUid, userProfile, activeAccount, myRoomSelectedTab, isAdmin, currentTimeMillis) {
+    var result = firestoreProfiles.filter { 
+      !it.id.startsWith("demo_") && !it.id.startsWith("sample_") && !it.id.startsWith("fake_") && !it.id.startsWith("room_")
+    }
     
     if (searchQuery.isNotBlank()) {
       result = result.filter { 
@@ -211,14 +203,19 @@ fun CustomScreen(
     }
     
     when (selectedFreeFireFilter) {
-       "Custom" -> result = result.filter { it.category.isBlank() || it.category.equals("Custom", ignoreCase = true) }
-       "BR" -> result = result.filter { it.category.equals("BR", ignoreCase = true) }
-       "Region" -> result = emptyList() // Handled via UI empty state directly
+       "Custom" -> result = result.filter {
+         (it.category.isBlank() || it.category.equals("Custom", ignoreCase = true)) &&
+         !isProfileExpired(it.day, it.time, currentTimeMillis)
+       }
+       "Skill Zone" -> result = result.filter {
+         it.category.equals("Skill Zone", ignoreCase = true) &&
+         !isProfileExpired(it.day, it.time, currentTimeMillis)
+       }
        "My Room" -> {
            result = result.filter { isProfileHost(it) }
            when (myRoomSelectedTab) {
                1 -> result = result.filter { it.category.isBlank() || it.category.equals("Custom", ignoreCase = true) }
-               2 -> result = result.filter { it.category.equals("BR", ignoreCase = true) }
+               2 -> result = result.filter { it.category.equals("Skill Zone", ignoreCase = true) }
                else -> { /* 0 = All rooms hosted by user */ }
            }
        }
@@ -226,22 +223,28 @@ fun CustomScreen(
     
     result
   }
-  
-  androidx.compose.runtime.LaunchedEffect(firestoreProfiles, currentAuthUid) {
-      if (currentAuthUid.isNotBlank()) {
-          val myProfiles = firestoreProfiles.filter { isProfileHost(it) }
-          val currentTime = System.currentTimeMillis()
-          for (profile in myProfiles) {
-              // Never trigger expiration if profile was created in the last 4 hours
-              if (profile.createdAt > 0 && currentTime - profile.createdAt < 4 * 60 * 60 * 1000L) {
-                  continue
-              }
-              if (isProfileExpired(profile.day, profile.time)) {
-                  expiredProfileToManage = profile
-                  break 
-              }
-          }
+
+  var dismissedExpiredAlertKeys by remember { mutableStateOf(setOf<String>()) }
+
+  androidx.compose.runtime.LaunchedEffect(myExpiredProfiles, showCreateDialog, dismissedExpiredAlertKeys) {
+    myExpiredProfiles.forEach { profile ->
+      val key = "expired_room_${profile.id}_${profile.day}_${profile.time}"
+      NotificationManagerHelper.showImmediateNotificationOnce(
+        context = context,
+        key = key,
+        title = "Room Schedule Completed: ${profile.name}",
+        message = "Your custom room '${profile.name}' (${formatMatchDisplayDate(profile.day).ifBlank { profile.day }} at ${profile.time}) has expired and is hidden from the Custom filter. Edit date & time to republish, or delete it."
+      )
+    }
+
+    if (expiredProfileToManage == null && !showCreateDialog && profileToEdit == null) {
+      val nextExpired = myExpiredProfiles.firstOrNull { profile ->
+        "${profile.id}_${profile.day}_${profile.time}" !in dismissedExpiredAlertKeys
       }
+      if (nextExpired != null) {
+        expiredProfileToManage = nextExpired
+      }
+    }
   }
 
   androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -302,7 +305,8 @@ fun CustomScreen(
         Surface(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clickable { showAdminDashboard = true },
           shape = RoundedCornerShape(14.dp),
           color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
@@ -341,6 +345,30 @@ fun CustomScreen(
                 )
               }
             }
+
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.clickable { showAdminDashboard = true }
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+              ) {
+                Text(
+                  text = "OPEN PANEL",
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = Color.White
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                  imageVector = Icons.Default.PlayArrow,
+                  contentDescription = "Open Admin Panel",
+                  tint = Color.White,
+                  modifier = Modifier.size(14.dp)
+                )
+              }
+            }
           }
         }
       }
@@ -349,7 +377,7 @@ fun CustomScreen(
       AppSearchBar(
         query = searchQuery,
         onQueryChange = { viewModel.setCustomSearchQuery(it) },
-        placeholder = "Search custom profile, UID, region...",
+        placeholder = "Search custom profile, UID, skill zone...",
         modifier = Modifier.padding(bottom = 6.dp)
       )
 
@@ -378,29 +406,20 @@ fun CustomScreen(
                  selectedContainerColor = SuccessGreen,
                  selectedLabelColor = Color.White
               ),
-              shape = RoundedCornerShape(16.dp)
+              shape = RoundedCornerShape(16.dp),
+              modifier = Modifier.testTag("filter_chip_custom")
             )
             androidx.compose.material3.FilterChip(
-              selected = selectedFreeFireFilter == "BR",
-              onClick = { selectedFreeFireFilter = "BR" },
-              label = { Text("BR") },
+              selected = selectedFreeFireFilter == "Skill Zone",
+              onClick = { selectedFreeFireFilter = "Skill Zone" },
+              label = { Text("Skill Zone") },
               colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
                  containerColor = MaterialTheme.colorScheme.surfaceVariant,
                  selectedContainerColor = SuccessGreen,
                  selectedLabelColor = Color.White
               ),
-              shape = RoundedCornerShape(16.dp)
-            )
-            androidx.compose.material3.FilterChip(
-              selected = selectedFreeFireFilter == "Region",
-              onClick = { selectedFreeFireFilter = "Region" },
-              label = { Text("Region") },
-              colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                 selectedContainerColor = SuccessGreen,
-                 selectedLabelColor = Color.White
-              ),
-              shape = RoundedCornerShape(16.dp)
+              shape = RoundedCornerShape(16.dp),
+              modifier = Modifier.testTag("filter_chip_skill_zone")
             )
             androidx.compose.material3.FilterChip(
               selected = selectedFreeFireFilter == "My Room",
@@ -411,7 +430,8 @@ fun CustomScreen(
                  selectedContainerColor = SuccessGreen,
                  selectedLabelColor = Color.White
               ),
-              shape = RoundedCornerShape(16.dp)
+              shape = RoundedCornerShape(16.dp),
+              modifier = Modifier.testTag("filter_chip_my_room")
             )
           }
       }
@@ -441,27 +461,110 @@ fun CustomScreen(
           androidx.compose.material3.Tab(
             selected = myRoomSelectedTab == 2,
             onClick = { myRoomSelectedTab = 2 },
-            text = { Text("BR", style = MaterialTheme.typography.labelLarge) }
+            text = { Text("Skill Zone", style = MaterialTheme.typography.labelLarge) }
           )
         }
       }
 
       Spacer(modifier = Modifier.height(4.dp))
 
-      // Custom Profile Cards
-      if (selectedFreeFireFilter == "Region") {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-              Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                  Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), modifier = Modifier.size(64.dp))
-                  Spacer(modifier = Modifier.height(16.dp))
-                  Text("Region Filter Coming Soon", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
-                  Spacer(modifier = Modifier.height(8.dp))
-                  Text("This feature will be available in a future update.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      if (myExpiredProfiles.isNotEmpty()) {
+        val firstExpired = myExpiredProfiles.first()
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = AlertRed.copy(alpha = 0.12f),
+          border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.45f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("expired_room_creator_banner")
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = "Expired Room Alert",
+                tint = AlertRed,
+                modifier = Modifier.size(20.dp)
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = if (myExpiredProfiles.size == 1) {
+                    "\"${firstExpired.name}\" schedule completed"
+                  } else {
+                    "${myExpiredProfiles.size} room schedules completed"
+                  },
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  color = AlertRed
+                )
+                Text(
+                  text = "Hidden from Custom filter after scheduled date & time. Edit date & time to republish, or delete.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
               }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Button(
+                onClick = {
+                  profileToEdit = firstExpired
+                  showCreateDialog = true
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f).testTag("banner_edit_expired_room")
+              ) {
+                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Edit Date & Time", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+              }
+              if (myExpiredProfiles.size == 1) {
+                OutlinedButton(
+                  onClick = { profileToDelete = firstExpired },
+                  border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.6f)),
+                  colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertRed),
+                  shape = RoundedCornerShape(8.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("banner_delete_expired_room")
+                ) {
+                  Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Delete", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+              } else {
+                OutlinedButton(
+                  onClick = { selectedFreeFireFilter = "My Room" },
+                  border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.6f)),
+                  colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertRed),
+                  shape = RoundedCornerShape(8.dp),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("banner_view_my_rooms")
+                ) {
+                  Text("Manage (${myExpiredProfiles.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+              }
+            }
           }
-      } else if (filteredProfiles.isEmpty()) {
+        }
+      }
+
+      // Custom Profile Cards
+      if (filteredProfiles.isEmpty()) {
         EmptyCustomTournamentsView(
           isFiltered = searchQuery.isNotBlank(),
+          selectedFilter = selectedFreeFireFilter,
           onCreateClick = { showCreateDialog = true }
         )
       } else {
@@ -483,9 +586,10 @@ fun CustomScreen(
             ) {
               val isMyRoomFilter = selectedFreeFireFilter == "My Room"
               val isUserHost = isProfileHost(profile)
-              // Delete and Edit icons should NEVER appear in Custom filter for any user or admin
-              val showEditAndDelete = isMyRoomFilter && isUserHost
-              val isHostOwnRoom = isMyRoomFilter && isUserHost && !isAdmin
+              // Delete and Edit icons should appear in My Room filter for host, or anytime for Admin
+              val showEditAndDelete = (isMyRoomFilter && isUserHost) || isAdmin
+              val canManageBRAsHost = isUserHost && (isMyRoomFilter || profile.category == "BR")
+              val isHostOwnRoom = (isMyRoomFilter && isUserHost) || (canManageBRAsHost && !isAdmin)
 
               val roomApplications = remember(allAdminApps, myCustomProfileApplications, myAppliedCustomProfiles, profile.id) {
                 (allAdminApps + myCustomProfileApplications + myAppliedCustomProfiles).distinctBy { it.id }.filter { it.profileId == profile.id }
@@ -506,33 +610,59 @@ fun CustomScreen(
               }
               val isRoomJoined = myAppliedCustomProfiles.any { it.profileId == profile.id } || viewModel.hasAppliedToCustomProfile(profile.id)
 
-              CustomProfileCard(
-                profile = profile,
-                onJoinClick = { 
-                    if (isUserHost) {
-                        selectedFreeFireFilter = "My Room"
-                    } else if (profile.category == "BR" || isRoomJoined) {
-                        profileToShowDetails = profile
-                    } else {
-                        profileToJoin = profile 
-                    }
-                },
-                onViewCandidatesClick = if (isHostOwnRoom) { { selectedRoomForCandidates = profile } } else null,
-                onSendCredentialsClick = if (isHostOwnRoom) { { selectedRoomForSendingCredentials = profile } } else null,
-                onSubmit = if (isHostOwnRoom) { { profileToSubmit = profile } } else null,
-                onEdit = if (showEditAndDelete) { { profileToEdit = profile; showCreateDialog = true } } else null,
-                onDelete = if (showEditAndDelete) { { profileToDelete = profile } } else null,
-                isJoined = isRoomJoined,
-                isOwnRoom = isHostOwnRoom,
-                isHostUser = isUserHost,
-                isAdmin = isAdmin,
-                candidateCountBadge = roomApplications.size,
-                acceptedCandidateName = acceptedCandidate?.candidateName,
-                hasSubmittedResult = hasSubmittedResult,
-                hasSubmittedReport = hasSubmittedReport,
-                onAdminViewCandidates = { adminInspectionCandidatesProfile = profile },
-                onAdminViewResultsAndReports = { adminInspectionResultsProfile = profile }
-              )
+              val isSkillZoneProfile = profile.category.equals("Skill Zone", ignoreCase = true)
+              val onCardJoinClick: () -> Unit = {
+                  if (isHostOwnRoom && isMyRoomFilter) {
+                      selectedFreeFireFilter = "My Room"
+                  } else {
+                      profileToShowDetails = profile
+                  }
+              }
+              if (isSkillZoneProfile) {
+                SkillZoneProfileCard(
+                  profile = profile,
+                  onJoinClick = onCardJoinClick,
+                  onViewCandidatesClick = if (canManageBRAsHost && !isAdmin) { { selectedRoomForCandidates = profile } } else null,
+                  onSendCredentialsClick = if (canManageBRAsHost && !isAdmin) { { selectedRoomForSendingCredentials = profile } } else null,
+                  onSubmit = if (canManageBRAsHost && !isAdmin) { { profileToSubmit = profile } } else null,
+                  onEdit = if (showEditAndDelete) { { profileToEdit = profile; showCreateDialog = true } } else null,
+                  onDelete = if (showEditAndDelete) { { profileToDelete = profile } } else null,
+                  isJoined = isRoomJoined,
+                  isOwnRoom = isHostOwnRoom,
+                  isHostUser = isUserHost,
+                  isAdmin = isAdmin,
+                  isExpired = isProfileExpired(profile.day, profile.time, currentTimeMillis),
+                  nowMillis = currentTimeMillis,
+                  candidateCountBadge = roomApplications.size,
+                  acceptedCandidateName = acceptedCandidate?.candidateName,
+                  hasSubmittedResult = hasSubmittedResult,
+                  hasSubmittedReport = hasSubmittedReport,
+                  onAdminViewCandidates = if (isAdmin) { { adminInspectionCandidatesProfile = profile } } else null,
+                  onAdminViewResultsAndReports = if (isAdmin) { { adminInspectionResultsProfile = profile } } else null
+                )
+              } else {
+                CustomProfileCard(
+                  profile = profile,
+                  onJoinClick = onCardJoinClick,
+                  onViewCandidatesClick = if (canManageBRAsHost && !isAdmin) { { selectedRoomForCandidates = profile } } else null,
+                  onSendCredentialsClick = if (canManageBRAsHost && !isAdmin) { { selectedRoomForSendingCredentials = profile } } else null,
+                  onSubmit = if (canManageBRAsHost && !isAdmin) { { profileToSubmit = profile } } else null,
+                  onEdit = if (showEditAndDelete) { { profileToEdit = profile; showCreateDialog = true } } else null,
+                  onDelete = if (showEditAndDelete) { { profileToDelete = profile } } else null,
+                  isJoined = isRoomJoined,
+                  isOwnRoom = isHostOwnRoom,
+                  isHostUser = isUserHost,
+                  isAdmin = isAdmin,
+                  isExpired = isProfileExpired(profile.day, profile.time, currentTimeMillis),
+                  nowMillis = currentTimeMillis,
+                  candidateCountBadge = roomApplications.size,
+                  acceptedCandidateName = acceptedCandidate?.candidateName,
+                  hasSubmittedResult = hasSubmittedResult,
+                  hasSubmittedReport = hasSubmittedReport,
+                  onAdminViewCandidates = if (isAdmin) { { adminInspectionCandidatesProfile = profile } } else null,
+                  onAdminViewResultsAndReports = if (isAdmin) { { adminInspectionResultsProfile = profile } } else null
+                )
+              }
             }
           }
         }
@@ -548,6 +678,9 @@ fun CustomScreen(
           profile = profileToShowDetails!!,
           isAdmin = isAdmin,
           userApplication = userApp,
+          onChatClick = if (userApp != null && userApp.isAcceptedByHost()) {
+              { appForCandidateChat = userApp }
+          } else null,
           onDismiss = { profileToShowDetails = null },
           onProceed = { 
               profileToJoin = profileToShowDetails
@@ -562,7 +695,7 @@ fun CustomScreen(
       profile = profileToJoin!!,
       defaultName = activeAccount?.username?.takeIf { it.isNotBlank() } ?: userProfile.name,
       defaultUid = activeAccount?.gameUid?.takeIf { it.isNotBlank() } ?: userProfile.uid,
-      defaultPhone = activeAccount?.phone ?: "",
+      defaultPhone = activeAccount?.phone?.takeIf { it.isNotBlank() } ?: activeAccount?.email ?: "",
       onDismiss = { profileToJoin = null },
       onSubmit = { name, phone, uid, level, rank ->
         viewModel.submitCustomProfileApplication(profileToJoin!!, name, phone, uid, level, rank)
@@ -576,12 +709,13 @@ fun CustomScreen(
     CreateProfileTournamentDialog(
       defaultUid = userProfile.uid,
       defaultRegion = userProfile.region,
+      defaultCategory = if (selectedFreeFireFilter == "Skill Zone") "Skill Zone" else "Custom",
       profileToEdit = profileToEdit,
       onDismiss = { 
           showCreateDialog = false 
           profileToEdit = null
       },
-      onCreate = { name, uid, level, payout, prizePool, perKill, totalPlayers, category, game, day, time, type, mode, gun, imageUriStr ->
+      onCreate = { name, uid, level, payout, prizePool, perKill, totalPlayers, category, game, day, time, type, mode, gun, description, imageUriStr ->
         if (profileToEdit != null) {
             viewModel.updateCustomProfile(
               profileId = profileToEdit!!.id,
@@ -599,6 +733,7 @@ fun CustomScreen(
               type = type,
               mode = mode,
               gun = gun,
+              description = description,
               imageUriStr = imageUriStr,
               existingImageUrl = profileToEdit!!.imageUrl,
               onSuccess = { 
@@ -622,6 +757,7 @@ fun CustomScreen(
               type = type,
               mode = mode,
               gun = gun,
+              description = description,
               imageUriStr = imageUriStr,
               onSuccess = { 
                   showCreateDialog = false
@@ -661,41 +797,107 @@ fun CustomScreen(
 
   // Expired Profile Management Dialog
   expiredProfileToManage?.let { profile ->
+    val scheduleText = "${formatMatchDisplayDate(profile.day).ifBlank { profile.day }} • ${profile.time}"
+    val alertKey = "${profile.id}_${profile.day}_${profile.time}"
     AlertDialog(
-      onDismissRequest = { /* Forced Action */ },
-      title = { Text("Room Expired") },
-      text = { Text("Your room profile \"${profile.name}\" has expired. Please edit it to choose a new date and time, or it will be automatically deleted.") },
+      onDismissRequest = {
+        dismissedExpiredAlertKeys = dismissedExpiredAlertKeys + alertKey
+        expiredProfileToManage = null
+      },
+      icon = {
+        Icon(
+          imageVector = Icons.Default.Schedule,
+          contentDescription = "Schedule Completed",
+          tint = AlertRed,
+          modifier = Modifier.size(30.dp)
+        )
+      },
+      title = {
+        Text(
+          text = "Room Schedule Completed",
+          fontWeight = FontWeight.Bold
+        )
+      },
+      text = {
+        Text(
+          text = "Your custom room \"${profile.name}\" ($scheduleText) has passed its scheduled date and time and is no longer shown on the Custom filter.\n\nPlease edit the date and time to republish it, otherwise delete it."
+        )
+      },
       confirmButton = {
         Button(
           onClick = {
+            dismissedExpiredAlertKeys = dismissedExpiredAlertKeys + alertKey
             profileToEdit = profile
             showCreateDialog = true
             expiredProfileToManage = null
-          }
+          },
+          modifier = Modifier.testTag("expired_dialog_edit_button")
         ) {
-          Text("Edit Profile")
+          Text("Edit Date & Time")
         }
       },
       dismissButton = {
-        TextButton(
-          onClick = {
-            viewModel.deleteCustomProfile(profile.id)
-            expiredProfileToManage = null
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          TextButton(
+            onClick = {
+              dismissedExpiredAlertKeys = dismissedExpiredAlertKeys + alertKey
+              expiredProfileToManage = null
+            }
+          ) {
+            Text("Later")
           }
-        ) {
-          Text("Delete Profile", color = AlertRed)
+          TextButton(
+            onClick = {
+              viewModel.deleteCustomProfile(profile.id)
+              expiredProfileToManage = null
+            },
+            modifier = Modifier.testTag("expired_dialog_delete_button")
+          ) {
+            Text("Delete", color = AlertRed, fontWeight = FontWeight.Bold)
+          }
         }
-      },
-      properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+      }
     )
   }
 
   if (profileToSubmit != null) {
       if (profileToSubmit!!.category == "BR") {
+          val context = androidx.compose.ui.platform.LocalContext.current
+          val targetProfile = profileToSubmit!!
+          val roomApps = (allAdminApps + myCustomProfileApplications + myAppliedCustomProfiles)
+              .distinctBy { it.id }
+              .filter { it.profileId == targetProfile.id }
           BRMatchResultDialog(
-              profile = profileToSubmit!!,
+              profile = targetProfile,
               onDismiss = { profileToSubmit = null },
-              onSubmit = { profileToSubmit = null }
+              onSubmit = { photoUri, first, second, third, kills ->
+                  val photoStr = photoUri?.toString() ?: ""
+                  if (roomApps.isNotEmpty()) {
+                      roomApps.forEach { app ->
+                          viewModel.submitMatchResult(
+                              applicationId = app.id,
+                              screenshotUri = photoStr,
+                              winnerName = first.name,
+                              winnerUid = first.uid,
+                              submittedBy = "Host"
+                          )
+                      }
+                  } else {
+                      viewModel.submitMatchResult(
+                          applicationId = targetProfile.id,
+                          screenshotUri = photoStr,
+                          winnerName = first.name,
+                          winnerUid = first.uid,
+                          submittedBy = "Host"
+                      )
+                  }
+                  android.widget.Toast.makeText(
+                      context,
+                      "BR Match Result submitted for ${first.name} (UID: ${first.uid})!",
+                      android.widget.Toast.LENGTH_LONG
+                  ).show()
+                  profileToSubmit = null
+              }
           )
       } else {
           SubmitSummaryDialog(
@@ -706,19 +908,38 @@ fun CustomScreen(
   }
 
   if (selectedRoomForCandidates != null) {
-      val appsForRoom = remember(allAdminApps, myCustomProfileApplications, selectedRoomForCandidates) {
-          (allAdminApps + myCustomProfileApplications).distinctBy { it.id }.filter { it.profileId == selectedRoomForCandidates!!.id }
+      val appsForRoom = remember(allAdminApps, myCustomProfileApplications, myAppliedCustomProfiles, selectedRoomForCandidates) {
+          (allAdminApps + myCustomProfileApplications + myAppliedCustomProfiles).distinctBy { it.id }.filter { it.profileId == selectedRoomForCandidates!!.id }
       }
       com.example.ui.user.RoomCandidatesDialog(
           profile = selectedRoomForCandidates!!,
           applications = appsForRoom,
+          allAccounts = allAccounts,
+          chatMessages = activeChatMessages,
+          onStartChat = { appId -> viewModel.startObservingApplicationChat(appId) },
+          onStopChat = { viewModel.stopObservingApplicationChat() },
+          onSendChatMessage = { app, text -> viewModel.sendApplicationChatMessage(app, "Host", text) },
           onDismiss = { selectedRoomForCandidates = null },
           onUpdateStatus = { appId, profileId, status -> viewModel.updateApplicationStatus(appId, profileId, status) },
+          onUpdateStatusWithSchedule = { appId, profileId, status, date, time -> viewModel.updateApplicationStatus(appId, profileId, status, date, time) },
           onDelete = { appId -> viewModel.deleteCustomProfileApplication(appId) },
           onSendCandidateCredentials = { appId, rId, rPass -> viewModel.sendCandidateCredentials(appId, rId, rPass) },
           onHostPay = { appId -> viewModel.updateHostPayment(appId, true) },
           onSubmitResult = { appId, sUri, wName, wUid -> viewModel.submitMatchResult(appId, sUri, wName, wUid, "Host") },
-          onSubmitReport = { appId, rReasons, rDesc, mUri -> viewModel.submitMatchReport(appId, rReasons, rDesc, mUri) }
+          onSubmitReport = { appId, rReasons, rDesc, mUri -> viewModel.submitMatchReport(appId, rReasons, rDesc, mUri, "Host") }
+      )
+  }
+
+  if (appForCandidateChat != null) {
+      val targetChatApp = appForCandidateChat!!
+      ApplicationChatDialog(
+          application = targetChatApp,
+          currentUserRole = "Candidate",
+          messages = activeChatMessages,
+          onStartChat = { viewModel.startObservingApplicationChat(targetChatApp.id) },
+          onStopChat = { viewModel.stopObservingApplicationChat() },
+          onSendMessage = { text -> viewModel.sendApplicationChatMessage(targetChatApp, "Candidate", text) },
+          onDismiss = { appForCandidateChat = null }
       )
   }
 
@@ -732,6 +953,9 @@ fun CustomScreen(
           onDismiss = { adminInspectionCandidatesProfile = null },
           onUpdateStatus = { appId, profileId, status ->
               viewModel.updateApplicationStatus(appId, profileId, status)
+          },
+          onUpdateStatusWithSchedule = { appId, profileId, status, date, time ->
+              viewModel.updateApplicationStatus(appId, profileId, status, date, time)
           },
           onDelete = { appId ->
               viewModel.deleteCustomProfileApplication(appId)
@@ -769,6 +993,61 @@ fun CustomScreen(
               viewModel.updateHostPayment(appId, paid)
           }
       )
+  }
+
+  if (showAdminDashboard) {
+    Dialog(
+      onDismissRequest = { showAdminDashboard = false },
+      properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+      Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .background(MaterialTheme.colorScheme.surface)
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              IconButton(onClick = { showAdminDashboard = false }) {
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
+              }
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Admin Management System",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+              )
+            }
+            Surface(
+              color = MaterialTheme.colorScheme.primaryContainer,
+              shape = RoundedCornerShape(8.dp)
+            ) {
+              Text(
+                text = "SYSTEM ACTIVE",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+              )
+            }
+          }
+          com.example.ui.admin.AdminDashboardScreen(
+            viewModel = viewModel,
+            modifier = Modifier.weight(1f)
+          )
+        }
+      }
+    }
   }
 
   if (selectedRoomForSendingCredentials != null) {
@@ -1108,9 +1387,22 @@ fun CustomTournamentCard(
 @Composable
 fun EmptyCustomTournamentsView(
   isFiltered: Boolean,
+  selectedFilter: String = "Custom",
   onCreateClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val emptyTitle = when {
+    isFiltered -> "No Matching Rooms"
+    selectedFilter == "Skill Zone" -> "No Skill Zone Rooms Created"
+    selectedFilter == "My Room" -> "No Hosted Rooms Yet"
+    else -> "No Custom Profiles Created"
+  }
+  val emptySubtitle = when {
+    isFiltered -> "Try another search term."
+    selectedFilter == "Skill Zone" -> "Tap the '+' floating button below to host your own Skill Zone tournament card!"
+    selectedFilter == "My Room" -> "Tap the '+' floating button below to create your own Custom or Skill Zone room!"
+    else -> "Tap the '+' floating button below to host your own custom tournament card!"
+  }
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -1127,23 +1419,20 @@ fun EmptyCustomTournamentsView(
     ) {
       Icon(
         imageVector = Icons.Default.MilitaryTech,
-        contentDescription = "No custom tournaments",
+        contentDescription = emptyTitle,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(36.dp)
       )
     }
     Spacer(modifier = Modifier.height(16.dp))
     Text(
-      text = if (isFiltered) "No Matching Custom Rooms" else "No Custom Profiles Created",
+      text = emptyTitle,
       style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
       color = MaterialTheme.colorScheme.onBackground
     )
     Spacer(modifier = Modifier.height(8.dp))
     Text(
-      text = if (isFiltered)
-        "Try another search term."
-      else
-        "Tap the '+' floating button below to host your own custom tournament card!",
+      text = emptySubtitle,
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -1270,11 +1559,18 @@ fun ApplyCandidateDialog(
     onDismissRequest = safeDismiss,
     properties = DialogProperties(decorFitsSystemWindows = false),
     title = { 
-      Text(
-        text = "Apply Candidate",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold
-      ) 
+      Column {
+        Text(
+          text = "Join Room Registration",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold
+        )
+        Text(
+          text = "${profile.name} (${profile.category})",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.primary
+        )
+      }
     },
     text = {
       Column(
@@ -1376,7 +1672,7 @@ fun ApplyCandidateDialog(
         enabled = ruleAccepted && isFormValid && !isLocked,
         modifier = Modifier.testTag("submit_application_button")
       ) {
-        Text(if (isLocked) "Registration Locked" else "Submit")
+        Text(if (isLocked) "Registration Locked" else "Confirm & Join Room")
       }
     },
     dismissButton = {
@@ -1400,20 +1696,24 @@ fun CustomProfileCard(
   isOwnRoom: Boolean = false,
   isHostUser: Boolean = false,
   isAdmin: Boolean = false,
+  isExpired: Boolean = false,
   candidateCountBadge: Int = 0,
   acceptedCandidateName: String? = null,
   hasSubmittedResult: Boolean = false,
   hasSubmittedReport: Boolean = false,
   onAdminViewCandidates: (() -> Unit)? = null,
   onAdminViewResultsAndReports: (() -> Unit)? = null,
+  nowMillis: Long = System.currentTimeMillis(),
   modifier: Modifier = Modifier
 ) {
-  val dayDisplay = formatMatchDisplayDate(profile.day).ifBlank { profile.day }
+  val dayDisplay = formatMatchDisplayDate(profile.day, nowMillis).ifBlank { profile.day }
   
   val timeDisplay = profile.time.ifBlank { "TBA" }
 
   Card(
-    modifier = modifier.fillMaxWidth(),
+    modifier = modifier
+      .fillMaxWidth()
+      .clickable { onJoinClick() },
     shape = RoundedCornerShape(16.dp),
     colors = CardDefaults.cardColors(
       containerColor = MaterialTheme.colorScheme.surface
@@ -1502,7 +1802,37 @@ fun CustomProfileCard(
               verticalAlignment = Alignment.CenterVertically,
               modifier = Modifier.horizontalScroll(rememberScrollState())
           ) {
-              val aestheticColor = SuccessGreen
+              val aestheticColor = if (isExpired) AlertRed else SuccessGreen
+              if (profile.category.equals("Skill Zone", ignoreCase = true)) {
+                  androidx.compose.material3.Surface(
+                      color = ElectricIndigo.copy(alpha = 0.16f),
+                      shape = RoundedCornerShape(4.dp),
+                      border = androidx.compose.foundation.BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.45f))
+                  ) {
+                      Text(
+                          text = "SKILL ZONE",
+                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                          color = ElectricIndigo,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                      )
+                  }
+                  Spacer(modifier = Modifier.width(8.dp))
+              }
+              if (isExpired) {
+                  androidx.compose.material3.Surface(
+                      color = AlertRed.copy(alpha = 0.18f),
+                      shape = RoundedCornerShape(4.dp),
+                      border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed.copy(alpha = 0.5f))
+                  ) {
+                      Text(
+                          text = "EXPIRED",
+                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                          color = AlertRed,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                      )
+                  }
+                  Spacer(modifier = Modifier.width(8.dp))
+              }
               androidx.compose.material3.Surface(
                   color = aestheticColor.copy(alpha = 0.15f),
                   shape = RoundedCornerShape(4.dp),
@@ -1531,7 +1861,7 @@ fun CustomProfileCard(
           }
         }
         
-        if (isOwnRoom && !isAdmin) {
+        if (isOwnRoom || isAdmin) {
           Row {
             if (onEdit != null) {
               IconButton(onClick = onEdit) {
@@ -1574,7 +1904,11 @@ fun CustomProfileCard(
           
           if (profile.category == "BR" && profile.perKill.isNotBlank() && profile.perKill != "0") {
               Text(text = "Per Kill - ₹${profile.perKill}", style = MaterialTheme.typography.bodyMedium, color = TrophyGold, fontWeight = FontWeight.Bold)
-          } else if (profile.category == "Custom" || (profile.category == "BR" && profile.gun != "All" && profile.gun.isNotBlank())) {
+          } else if (profile.category.equals("Skill Zone", ignoreCase = true)) {
+              if (profile.gun.isNotBlank()) {
+                  Text(text = "Gun - ${profile.gun}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+              }
+          } else if (profile.category.isBlank() || profile.category.equals("Custom", ignoreCase = true) || (profile.category == "BR" && profile.gun != "All" && profile.gun.isNotBlank())) {
               val displayText = if (profile.gun == "Lone Wolf") "Game - Lone Wolf" else "Gun - ${profile.gun}"
               Text(text = displayText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
           }
@@ -1582,7 +1916,17 @@ fun CustomProfileCard(
       
       Spacer(modifier = Modifier.height(16.dp))
       
-      // Info Row: Payout | Type | Mode
+      val singleEntry = profile.payout.toIntOrNull() ?: 0
+      val multiplier = when (profile.type) { "2VS2" -> 4; "4VS4" -> 8; else -> 2 }
+      val totalPrizePool = if (profile.prizePool.isNotBlank() && profile.prizePool != "0") {
+          profile.prizePool.toIntOrNull() ?: (singleEntry * multiplier)
+      } else {
+          singleEntry * multiplier
+      }
+      val isSkillZoneCard = profile.category.equals("Skill Zone", ignoreCase = true)
+      val isSkillZoneNoPayout = isSkillZoneCard && singleEntry == 0 && totalPrizePool == 0
+
+      // Info Row: (Skill Zone: Min Level | Entry | Game) or (Custom/BR: Entry Fee | Prize Payout | Type | Mode)
       Row(
          modifier = Modifier
              .fillMaxWidth()
@@ -1591,29 +1935,79 @@ fun CustomProfileCard(
          horizontalArrangement = Arrangement.SpaceEvenly,
          verticalAlignment = Alignment.CenterVertically
       ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-              Text(if (profile.category == "BR") "Entry Fee" else "Payout", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Spacer(modifier = Modifier.height(4.dp))
-              androidx.compose.material3.Surface(
-                  color = SuccessGreen.copy(alpha = 0.15f),
-                  shape = RoundedCornerShape(4.dp),
-                  border = androidx.compose.foundation.BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.3f))
-              ) {
+          if (isSkillZoneCard) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                  Text("Min Level", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  androidx.compose.material3.Surface(
+                      color = ElectricIndigo.copy(alpha = 0.15f),
+                      shape = RoundedCornerShape(4.dp),
+                      border = androidx.compose.foundation.BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.35f))
+                  ) {
+                      Text(
+                          text = "LV ${profile.level.ifBlank { "51" }}",
+                          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                          color = ElectricIndigo,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                      )
+                  }
+              }
+              androidx.compose.material3.VerticalDivider(
+                  modifier = Modifier.height(32.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant
+              )
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                  Text("Entry", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  androidx.compose.material3.Surface(
+                      color = SuccessGreen.copy(alpha = 0.15f),
+                      shape = RoundedCornerShape(4.dp),
+                      border = androidx.compose.foundation.BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.3f))
+                  ) {
+                      Text(
+                          text = if (isSkillZoneNoPayout) "Free" else "₹${profile.payout}",
+                          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                          color = SuccessGreen,
+                          modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                      )
+                  }
+              }
+              androidx.compose.material3.VerticalDivider(
+                  modifier = Modifier.height(32.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant
+              )
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                  Text("Game", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Spacer(modifier = Modifier.height(4.dp))
                   Text(
-                      text = "₹${profile.payout}",
-                      style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                      color = SuccessGreen,
-                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                      text = profile.game.ifBlank { "Custom" },
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.onSurface
                   )
               }
-          }
-          androidx.compose.material3.VerticalDivider(
-              modifier = Modifier.height(32.dp),
-              color = MaterialTheme.colorScheme.outlineVariant
-          )
-          if (profile.category == "BR") {
+          } else {
               Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                  Text("Prize Pool", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text("Entry Fee", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  androidx.compose.material3.Surface(
+                      color = SuccessGreen.copy(alpha = 0.15f),
+                      shape = RoundedCornerShape(4.dp),
+                      border = androidx.compose.foundation.BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.3f))
+                  ) {
+                      Text(
+                          text = "₹${profile.payout}",
+                          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                          color = SuccessGreen,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                      )
+                  }
+              }
+              androidx.compose.material3.VerticalDivider(
+                  modifier = Modifier.height(32.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant
+              )
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                  Text(if (profile.category == "BR") "Prize Pool" else "Prize Payout", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   Spacer(modifier = Modifier.height(4.dp))
                   androidx.compose.material3.Surface(
                       color = TrophyGold.copy(alpha = 0.15f),
@@ -1621,7 +2015,7 @@ fun CustomProfileCard(
                       border = androidx.compose.foundation.BorderStroke(1.dp, TrophyGold.copy(alpha = 0.3f))
                   ) {
                       Text(
-                          text = "₹${profile.prizePool}",
+                          text = "₹$totalPrizePool",
                           style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                           color = TrophyGold,
                           modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1632,28 +2026,52 @@ fun CustomProfileCard(
                   modifier = Modifier.height(32.dp),
                   color = MaterialTheme.colorScheme.outlineVariant
               )
-          }
-          Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-              Text("Type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                  text = profile.type,
-                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onSurface
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                  Text("Type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  Text(
+                      text = profile.type,
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.onSurface
+                  )
+              }
+              androidx.compose.material3.VerticalDivider(
+                  modifier = Modifier.height(32.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant
               )
+              Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                  Text("Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  Text(
+                      text = profile.mode,
+                      style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.onSurface
+                  )
+              }
           }
-          androidx.compose.material3.VerticalDivider(
-              modifier = Modifier.height(32.dp),
-              color = MaterialTheme.colorScheme.outlineVariant
-          )
-          Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-              Text("Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                  text = profile.mode,
-                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onSurface
-              )
+      }
+
+      if (isSkillZoneCard && profile.description.isNotBlank()) {
+          Spacer(modifier = Modifier.height(10.dp))
+          androidx.compose.material3.Surface(
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+              shape = RoundedCornerShape(8.dp),
+              border = androidx.compose.foundation.BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.25f)),
+              modifier = Modifier.fillMaxWidth()
+          ) {
+              Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                  Text(
+                      text = "Description",
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                      color = ElectricIndigo
+                  )
+                  Spacer(modifier = Modifier.height(2.dp))
+                  Text(
+                      text = profile.description,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurface
+                  )
+              }
           }
       }
       
@@ -1744,6 +2162,7 @@ fun CustomProfileCard(
           Spacer(modifier = Modifier.height(12.dp))
       }
 
+      // Admin Management Buttons: View Candidates & Match Results/Reports across ALL categories
       if (isAdmin) {
           Row(
               modifier = Modifier
@@ -1870,50 +2289,96 @@ fun CustomProfileCard(
                   }
               }
           }
-      } else if (isOwnRoom) {
-          Row(
-              modifier = Modifier.fillMaxWidth().height(48.dp),
-              horizontalArrangement = Arrangement.spacedBy(12.dp)
-          ) {
-              if (onViewCandidatesClick != null) {
-                  androidx.compose.material3.OutlinedButton(
-                      onClick = onViewCandidatesClick,
-                      modifier = Modifier.weight(1f).fillMaxHeight(),
-                      shape = RoundedCornerShape(8.dp),
-                      contentPadding = PaddingValues(0.dp)
+      } else if (isHostUser && (isOwnRoom || profile.category == "BR")) {
+          if (isExpired && isOwnRoom) {
+              Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = AlertRed.copy(alpha = 0.12f),
+                  border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.4f)),
+                  modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+              ) {
+                  Column(
+                      modifier = Modifier.padding(10.dp),
+                      verticalArrangement = Arrangement.spacedBy(8.dp)
                   ) {
-                      Icon(Icons.Default.Visibility, contentDescription = "View", modifier = Modifier.size(18.dp))
-                      Spacer(modifier = Modifier.width(6.dp))
-                      Text("View", style = MaterialTheme.typography.labelMedium)
-                  }
-              }
-              if (onSendCredentialsClick != null) {
-                  Button(
-                      onClick = onSendCredentialsClick,
-                      modifier = Modifier.weight(1f).fillMaxHeight(),
-                      shape = RoundedCornerShape(8.dp),
-                      contentPadding = PaddingValues(0.dp),
-                      colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
-                  ) {
-                      Icon(Icons.Default.Send, contentDescription = "Send", modifier = Modifier.size(18.dp))
-                      Spacer(modifier = Modifier.width(6.dp))
-                      Text("Send", style = MaterialTheme.typography.labelMedium)
-                  }
-              }
-              if (onSubmit != null) {
-                  androidx.compose.material3.OutlinedButton(
-                      onClick = onSubmit,
-                      modifier = Modifier.weight(1f).fillMaxHeight(),
-                      shape = RoundedCornerShape(8.dp),
-                      contentPadding = PaddingValues(0.dp)
-                  ) {
-                      Icon(Icons.Default.CheckCircle, contentDescription = "Submit", modifier = Modifier.size(18.dp))
-                      Spacer(modifier = Modifier.width(6.dp))
-                      Text("Submit", style = MaterialTheme.typography.labelMedium)
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Icon(
+                              imageVector = Icons.Default.Schedule,
+                              contentDescription = null,
+                              tint = AlertRed,
+                              modifier = Modifier.size(16.dp)
+                          )
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Text(
+                              text = "Schedule completed — hidden from Custom filter. Edit date & time to republish, or delete.",
+                              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                              color = AlertRed
+                          )
+                      }
+                      Row(
+                          modifier = Modifier.fillMaxWidth(),
+                          horizontalArrangement = Arrangement.spacedBy(8.dp)
+                      ) {
+                          if (onEdit != null) {
+                              Button(
+                                  onClick = onEdit,
+                                  colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                  shape = RoundedCornerShape(8.dp),
+                                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                  modifier = Modifier.weight(1f)
+                              ) {
+                                  Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                  Spacer(modifier = Modifier.width(4.dp))
+                                  Text("Edit Date & Time", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                              }
+                          }
+                          if (onDelete != null) {
+                              OutlinedButton(
+                                  onClick = onDelete,
+                                  border = BorderStroke(1.dp, AlertRed.copy(alpha = 0.6f)),
+                                  colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertRed),
+                                  shape = RoundedCornerShape(8.dp),
+                                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                              ) {
+                                  Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                  Spacer(modifier = Modifier.width(4.dp))
+                                  Text("Delete", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                              }
+                          }
+                      }
                   }
               }
           }
-      } else {
+          // Host Management for My Room filter & Custom Room profiles: View Candidates only
+          Button(
+              onClick = { onViewCandidatesClick?.invoke() },
+              modifier = Modifier
+                  .fillMaxWidth()
+                  .height(48.dp)
+                  .testTag("host_view_candidates_${profile.id}"),
+              shape = RoundedCornerShape(10.dp),
+              colors = ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                  contentColor = MaterialTheme.colorScheme.onSurface
+              ),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              contentPadding = PaddingValues(horizontal = 12.dp)
+          ) {
+              Icon(
+                  imageVector = Icons.Default.Groups,
+                  contentDescription = "View Candidates",
+                  modifier = Modifier.size(18.dp),
+                  tint = MaterialTheme.colorScheme.primary
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                  text = "Candidates ($candidateCountBadge)",
+                  style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+              )
+          }
+      } else if (!isOwnRoom) {
           val isHostViewingInBrowse = isHostUser && !isOwnRoom
           val effectiveEnabled = if (isHostViewingInBrowse || isJoined) true else buttonEnabled
           val effectiveContainerColor = when {
@@ -1946,7 +2411,7 @@ fun CustomProfileCard(
                 isJoined -> "JOINED ✓"
                 isCandidateLimitReached -> "ROOM FULL (7/7)"
                 isRoomFull -> "ROOM FULL"
-                else -> "JOIN MATCH"
+                else -> "JOIN ROOM"
             }
             if (isRoomLocked && !isJoined && !isHostViewingInBrowse) {
                 Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
@@ -1967,6 +2432,7 @@ fun MatchDetailsDialog(
   profile: CustomProfile,
   isAdmin: Boolean = false,
   userApplication: CustomProfileApplication? = null,
+  onChatClick: (() -> Unit)? = null,
   onDismiss: () -> Unit,
   onProceed: () -> Unit
 ) {
@@ -1990,12 +2456,22 @@ fun MatchDetailsDialog(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text(
-            text = "${profile.game} Match",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground
-          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = profile.name.ifBlank { "${profile.game} Room" }.uppercase(),
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.ExtraBold,
+              color = MaterialTheme.colorScheme.onBackground,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+            Text(
+              text = "${profile.game} • ${profile.category} Custom Room",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
           IconButton(onClick = onDismiss) {
             Icon(Icons.Default.Close, contentDescription = "Close")
           }
@@ -2010,152 +2486,203 @@ fun MatchDetailsDialog(
             .padding(horizontal = 16.dp),
           verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-          // Tags
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallTag(icon = Icons.Default.SportsEsports, text = profile.game)
-            SmallTag(icon = Icons.Default.Public, text = profile.mode)
-            SmallTag(icon = Icons.Default.Groups, text = profile.type)
-          }
+          val isSkillZoneRoom = profile.category.equals("Skill Zone", ignoreCase = true)
 
-          // Match Information
-          Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-               MatchDetailRow("Category", profile.category)
-               MatchDetailRow("Type", profile.type)
-               MatchDetailRow("Mode", profile.mode)
-               MatchDetailRow(if (profile.gun == "Lone Wolf") "Game" else "Gun Rules", profile.gun.ifBlank { "Any" })
-               MatchDetailRow("Level Required", "Min ${profile.level}")
-               MatchDetailRow("Schedule", "${formatMatchDisplayDate(profile.day).ifBlank { profile.day }} at ${profile.time}")
+          if (isSkillZoneRoom && profile.imageUrl.isNotBlank()) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(144.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+              coil.compose.AsyncImage(
+                model = profile.imageUrl,
+                contentDescription = "${profile.name} photo banner",
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+              )
             }
           }
 
-          // Custom Room Access Card
+          // Tags
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            SmallTag(icon = Icons.Default.SportsEsports, text = profile.game)
+            if (profile.category.isNotBlank()) {
+              SmallTag(icon = Icons.Default.MilitaryTech, text = profile.category)
+            }
+            if (!isSkillZoneRoom && profile.mode.isNotBlank()) {
+              SmallTag(icon = Icons.Default.Public, text = profile.mode)
+            }
+            if (!isSkillZoneRoom && profile.type.isNotBlank()) {
+              SmallTag(icon = Icons.Default.Groups, text = profile.type)
+            }
+          }
+
+          val ruleHighlightRed = if (isSystemInDarkTheme()) RuleHighlightRedDark else RuleHighlightRedLight
+
+          // Tournament Rules & Policy (Shown first before other room info)
+          Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.dp, ruleHighlightRed.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().testTag("custom_room_rules_card")
+          ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                  Icons.Default.Shield,
+                  contentDescription = null,
+                  tint = ruleHighlightRed,
+                  modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = "Custom Room Rules & Regulations",
+                  fontWeight = FontWeight.Bold,
+                  style = MaterialTheme.typography.titleMedium,
+                  color = ruleHighlightRed
+                )
+              }
+
+              Text(
+                text = "Mandatory fair play and tournament guidelines for all participants:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+              CustomRoomRuleRow(
+                icon = Icons.Default.SportsEsports,
+                title = "1. Exact Game UID Required",
+                desc = "You must enter and play with the exact Free Fire UID submitted during registration. Playing with an alternate or unverified account results in immediate disqualification with no refund."
+              )
+
+              CustomRoomRuleRow(
+                icon = Icons.Default.VerifiedUser,
+                title = "2. Strict Fair Play & Anti-Cheat",
+                desc = "Zero tolerance for aimbots, scripts, config modding, speed hacks, macros, or PC emulator tools. Violations result in an immediate permanent ban and forfeiture of entry fee."
+              )
+
+              CustomRoomRuleRow(
+                icon = Icons.Default.AccessTime,
+                title = "3. Timely Room Entry",
+                desc = "Room ID and Password will be provided by the host. Players must join within 10 minutes of schedule. Late or absent players forfeit their registered slot."
+              )
+
+              CustomRoomRuleRow(
+                icon = Icons.Default.CheckCircle,
+                title = "4. Scoreboard Screenshot Mandatory",
+                desc = "Both players/teams must capture a clear uncropped screenshot of the post-match summary scoreboard (showing kills, placement, and UIDs) for winner payout and dispute verification."
+              )
+
+              CustomRoomRuleRow(
+                icon = Icons.Default.Lock,
+                title = "5. Escrow Protection & Guaranteed Payout",
+                desc = "All entry fees are held securely in tournament escrow. Payouts are credited directly to winners upon match completion and automated/admin verification."
+              )
+
+              CustomRoomRuleRow(
+                icon = Icons.Default.Public,
+                title = "6. Network & Fair Play Policy",
+                desc = "Players are responsible for their network connection. Matches will not be replayed or refunded due to personal device or internet disconnection."
+              )
+            }
+          }
+
+          // Room Information
           Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().testTag("custom_room_access_card")
+            modifier = Modifier.fillMaxWidth().testTag("custom_room_info_card")
           ) {
             Column(modifier = Modifier.padding(16.dp)) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Icon(
-                    imageVector = if (userApplication != null && !userApplication.roomId.isNullOrBlank()) Icons.Default.Campaign else Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = if (userApplication != null && !userApplication.roomId.isNullOrBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                  )
-                  Spacer(modifier = Modifier.width(10.dp))
-                  Text(
-                    text = "Custom Room Access",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                  )
-                }
-                if (userApplication != null && !userApplication.roomId.isNullOrBlank()) {
-                  Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = SuccessGreen.copy(alpha = 0.2f)
-                  ) {
-                    Text(
-                      text = "BROADCASTED ✓",
-                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                      color = SuccessGreen,
-                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                  }
-                }
-              }
-
-              Spacer(modifier = Modifier.height(10.dp))
-
-              if (userApplication != null && !userApplication.roomId.isNullOrBlank() && !userApplication.roomPassword.isNullOrBlank()) {
-                Surface(
-                  shape = RoundedCornerShape(10.dp),
-                  color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                  border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.5f)),
-                  modifier = Modifier.fillMaxWidth()
-                ) {
-                  Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                      text = "Host Broadcast Message: Room credentials are live!",
-                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                      color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                      Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.weight(1f)
-                      ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
-                          Text("Room ID", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                          Text(userApplication.roomId ?: "", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-                        }
-                      }
-                      Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.weight(1f)
-                      ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
-                          Text("Password", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                          Text(userApplication.roomPassword ?: "", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-                        }
-                      }
-                    }
-                  }
-                }
-              } else if (userApplication != null) {
-                Surface(
-                  shape = RoundedCornerShape(8.dp),
-                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                  modifier = Modifier.fillMaxWidth()
-                ) {
-                  Row(
-                    modifier = Modifier.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.AccessTime,
-                      contentDescription = null,
-                      tint = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                      text = "Registered! Awaiting host broadcast: Room ID & Password will be delivered here once host sends credentials.",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                  }
-                }
-              } else {
-                Text(
-                  text = "Room ID and Password will be provided by the host after joining.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-              }
+               Row(
+                 verticalAlignment = Alignment.CenterVertically,
+                 modifier = Modifier.padding(bottom = 12.dp)
+               ) {
+                 Icon(
+                   Icons.Default.Info,
+                   contentDescription = null,
+                   tint = MaterialTheme.colorScheme.primary,
+                   modifier = Modifier.size(20.dp)
+                 )
+                 Spacer(modifier = Modifier.width(8.dp))
+                 Text(
+                   text = "Room Information",
+                   fontWeight = FontWeight.Bold,
+                   style = MaterialTheme.typography.titleMedium,
+                   color = MaterialTheme.colorScheme.onSurface
+                 )
+               }
+               HorizontalDivider(
+                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                 modifier = Modifier.padding(bottom = 8.dp)
+               )
+               MatchDetailRow("Room Name", profile.name.ifBlank { "Custom Room" })
+               val hostDisplay = profile.hostActualName.ifBlank { profile.name }
+               MatchDetailRow("Host", hostDisplay)
+               if (!isSkillZoneRoom && profile.type.isNotBlank()) {
+                 MatchDetailRow("Type", profile.type)
+               }
+               if (!isSkillZoneRoom && profile.mode.isNotBlank()) {
+                 MatchDetailRow("Mode", profile.mode)
+               }
+               if (!isSkillZoneRoom || profile.gun.isNotBlank()) {
+                 MatchDetailRow(
+                   label = when {
+                     isSkillZoneRoom -> "Gun Name"
+                     profile.gun == "Lone Wolf" -> "Game"
+                     else -> "Gun Rules"
+                   },
+                   value = profile.gun.ifBlank { "Any" }
+                 )
+               }
+               MatchDetailRow("Level Required", "Min ${profile.level.ifBlank { "51" }} (Minimum 51 required)")
+               MatchDetailRow("Schedule", "${formatMatchDisplayDate(profile.day).ifBlank { profile.day }} at ${profile.time}")
+               val totalSlots = if (profile.totalPlayers.isNotBlank()) profile.totalPlayers else "7"
+               MatchDetailRow("Players / Slots", "${profile.candidateCount} / $totalSlots Players")
+               if (profile.description.isNotBlank()) {
+                 Spacer(modifier = Modifier.height(8.dp))
+                 HorizontalDivider(
+                   color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                   modifier = Modifier.padding(bottom = 8.dp)
+                 )
+                 Text(
+                   text = "Description",
+                   style = MaterialTheme.typography.labelMedium,
+                   color = MaterialTheme.colorScheme.onSurfaceVariant
+                 )
+                 Spacer(modifier = Modifier.height(4.dp))
+                 Text(
+                   text = profile.description,
+                   style = MaterialTheme.typography.bodyMedium,
+                   color = MaterialTheme.colorScheme.onSurface
+                 )
+               }
             }
           }
 
           // Prize Distribution
-          if (profile.category == "BR" && profile.prizePool.isNotBlank()) {
+          val singleEntry = profile.payout.toIntOrNull() ?: 0
+          val multiplier = when (profile.type) { "2VS2" -> 4; "4VS4" -> 8; else -> 2 }
+          val totalPrizePool = if (profile.prizePool.isNotBlank() && profile.prizePool != "0") {
+              profile.prizePool.toIntOrNull() ?: (singleEntry * multiplier)
+          } else {
+              singleEntry * multiplier
+          }
+
+          val isSkillZoneNoPayout = profile.category.equals("Skill Zone", ignoreCase = true) && singleEntry == 0 && totalPrizePool == 0
+
+          if (!isSkillZoneNoPayout && (totalPrizePool > 0 || (profile.prizePool.isNotBlank() && profile.prizePool != "0") || singleEntry > 0)) {
             Card(
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
               shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth()
+              modifier = Modifier.fillMaxWidth().testTag("custom_room_prize_card")
             ) {
               Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -2166,61 +2693,153 @@ fun MatchDetailsDialog(
                   Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = TrophyGold)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Prize Distribution", fontWeight = FontWeight.Bold)
+                    Text("Prize Distribution", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                   }
-                  Text("Pool: ₹${profile.prizePool}", fontWeight = FontWeight.Bold, color = TrophyGold)
+                  Text("Pool: ₹$totalPrizePool", fontWeight = FontWeight.Bold, color = TrophyGold, style = MaterialTheme.typography.titleSmall)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                  Text("Entry Fee", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text(if (profile.payout == "0" || profile.payout.isBlank()) "Free" else "₹${profile.payout}", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (profile.perKill.isNotBlank() && profile.perKill != "0") {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Per Kill", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Per Kill Bounty", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("₹${profile.perKill}", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                  "Total prize pool is distributed according to the host's tournament rules based on rank and kills.",
-                  style = MaterialTheme.typography.bodyMedium,
+                  "All entry fees and prizes are held securely in tournament escrow and distributed to winners upon match completion and screenshot verification.",
+                  style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
               }
             }
           }
 
-          // Tournament Rules & Policy
-          Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                  Icons.Default.Info,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+          // Candidate Registered Status & Room Credentials (if already joined)
+          if (userApplication != null) {
+            Card(
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.5f)),
+              modifier = Modifier.fillMaxWidth().testTag("custom_room_joined_status_card")
+            ) {
+              val context = androidx.compose.ui.platform.LocalContext.current
+              val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+              Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Joined as Candidate", fontWeight = FontWeight.Bold, color = SuccessGreen)
+                  }
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  ) {
+                    if (onChatClick != null) {
+                      Surface(
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                          .size(28.dp)
+                          .clip(androidx.compose.foundation.shape.CircleShape)
+                          .clickable { onChatClick() }
+                          .testTag("details_candidate_chat_button_${userApplication.id}")
+                      ) {
+                        Box(contentAlignment = Alignment.Center) {
+                          Icon(
+                            imageVector = Icons.Default.Chat,
+                            contentDescription = "Chat with Host",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                          )
+                        }
+                      }
+                    }
+                    Surface(
+                      shape = RoundedCornerShape(6.dp),
+                      color = SuccessGreen.copy(alpha = 0.2f)
+                    ) {
+                      Text(
+                        text = userApplication.status.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = SuccessGreen,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                      )
+                    }
+                  }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                  text = "Tournament Rules & Policy",
-                  fontWeight = FontWeight.Bold,
+                  text = "Name: ${userApplication.candidateName} • UID: ${userApplication.uid}",
+                  style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurface
                 )
+                if (!userApplication.roomId.isNullOrBlank() && !userApplication.roomPassword.isNullOrBlank()) {
+                  Spacer(modifier = Modifier.height(10.dp))
+                  HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                  Spacer(modifier = Modifier.height(10.dp))
+                  Text("Room Credentials Broadcasted:", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                    Surface(
+                      modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                          userApplication.roomId?.let { id ->
+                            clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(id))
+                            android.widget.Toast.makeText(context, "Room ID copied", android.widget.Toast.LENGTH_SHORT).show()
+                          }
+                        },
+                      shape = RoundedCornerShape(8.dp),
+                      color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                      Column(modifier = Modifier.padding(8.dp)) {
+                        Text("Room ID", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(userApplication.roomId ?: "", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                      }
+                    }
+                    Surface(
+                      modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                          userApplication.roomPassword?.let { pw ->
+                            clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(pw))
+                            android.widget.Toast.makeText(context, "Password copied", android.widget.Toast.LENGTH_SHORT).show()
+                          }
+                        },
+                      shape = RoundedCornerShape(8.dp),
+                      color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                      Column(modifier = Modifier.padding(8.dp)) {
+                        Text("Password", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(userApplication.roomPassword ?: "", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                      }
+                    }
+                  }
+                }
               }
-              Spacer(modifier = Modifier.height(12.dp))
-              Text(
-                text = "1. Emulators strictly banned.\n2. Hacks/mods will result in a permanent ban.\n3. Ensure your in-game name matches your profile name exactly.\n4. Join the room 10 minutes prior to the start time.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 20.sp
-              )
             }
           }
-          
+
           Spacer(modifier = Modifier.height(16.dp))
         }
 
@@ -2229,6 +2848,16 @@ fun MatchDetailsDialog(
           color = MaterialTheme.colorScheme.surfaceVariant,
           modifier = Modifier.fillMaxWidth()
         ) {
+          val singleEntry = profile.payout.toIntOrNull() ?: 0
+          val multiplier = when (profile.type) { "2VS2" -> 4; "4VS4" -> 8; else -> 2 }
+          val totalPrizePool = if (profile.prizePool.isNotBlank() && profile.prizePool != "0") {
+              profile.prizePool.toIntOrNull() ?: (singleEntry * multiplier)
+          } else {
+              singleEntry * multiplier
+          }
+
+          val isSkillZoneNoPayoutBar = profile.category.equals("Skill Zone", ignoreCase = true) && singleEntry == 0 && totalPrizePool == 0
+
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -2237,17 +2866,31 @@ fun MatchDetailsDialog(
             verticalAlignment = Alignment.CenterVertically
           ) {
             Column {
-              Text(
-                text = "Entry Fee",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-              Text(
-                text = if (profile.payout == "0" || profile.payout.isBlank()) "Free" else "₹${profile.payout}",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-              )
+              if (isSkillZoneNoPayoutBar) {
+                Text(
+                  text = "Min Level: LV ${profile.level.ifBlank { "51" }}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                  text = profile.game.ifBlank { "Skill Zone" },
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = ElectricIndigo
+                )
+              } else {
+                Text(
+                  text = "Entry Fee: ${if (profile.payout == "0" || profile.payout.isBlank()) "Free" else "₹${profile.payout}"}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                  text = "Prize Payout: ₹$totalPrizePool",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = TrophyGold
+                )
+              }
             }
             if (isAdmin) {
               Surface(
@@ -2279,7 +2922,7 @@ fun MatchDetailsDialog(
               val buttonText = when {
                   isJoined -> "JOINED ✓"
                   profile.candidateCount >= 7 -> "ROOM FULL (7/7)"
-                  else -> "JOIN MATCH"
+                  else -> "JOIN ROOM"
               }
               Button(
                 onClick = onProceed,
@@ -2290,7 +2933,8 @@ fun MatchDetailsDialog(
                     disabledContainerColor = if (isJoined) SuccessGreen else if (isLocked) MaterialTheme.colorScheme.error.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
                     disabledContentColor = if (isJoined) Color.White else if (isLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 ),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                modifier = Modifier.testTag("dialog_join_room_button")
               ) {
                 Icon(
                   if (isJoined) Icons.Default.CheckCircle else if (isLocked) Icons.Default.Lock else Icons.Default.SportsEsports,
@@ -2347,6 +2991,50 @@ fun InfoCard(
       Text(value2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
+}
+
+@Composable
+fun CustomRoomRuleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    desc: String
+) {
+    val highlightRed = if (isSystemInDarkTheme()) RuleHighlightRedDark else RuleHighlightRedLight
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(highlightRed.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = highlightRed,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = highlightRed
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = desc,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 @Composable

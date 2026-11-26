@@ -43,12 +43,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.InlineDropdownSelector
 import coil.compose.AsyncImage
 import com.example.data.model.CustomProfileApplication
 import com.example.data.model.MatchItem
 import com.example.data.model.displayDate
+import com.example.data.model.effectiveStatus
 import com.example.data.model.MatchRegistration
 import com.example.data.model.MatchStatus
+import com.example.data.model.UserAccount
 import com.example.ui.viewmodel.TournamentViewModel
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
@@ -91,6 +94,7 @@ fun AdminDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedAdminTab by remember { mutableIntStateOf(0) }
+    var candidateMatchFilterId by remember { mutableLongStateOf(0L) }
     val adminTabs = listOf("Matches", "Candidates", "Custom Rooms & Payouts", "Users")
 
     val matches by viewModel.allMatches.collectAsStateWithLifecycle()
@@ -214,12 +218,17 @@ fun AdminDashboardScreen(
                 0 -> AdminMatchesTab(
                     matches = matches,
                     registrations = matchRegistrations,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onViewCandidatesForMatch = { matchId ->
+                        candidateMatchFilterId = matchId
+                        selectedAdminTab = 1
+                    }
                 )
                 1 -> AdminCandidatesTab(
                     matches = matches,
                     registrations = matchRegistrations,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    initialSelectedMatchId = candidateMatchFilterId
                 )
                 2 -> AdminCustomRoomsTab(
                     applications = customApplications,
@@ -241,19 +250,36 @@ fun AdminDashboardScreen(
 fun AdminMatchesTab(
     matches: List<MatchItem>,
     registrations: List<MatchRegistration>,
-    viewModel: TournamentViewModel
+    viewModel: TournamentViewModel,
+    onViewCandidatesForMatch: (Long) -> Unit = {}
 ) {
     var matchFilter by remember { mutableStateOf("All") }
+    var statusFilter by remember { mutableStateOf("All") }
     var showCreateDialog by remember { mutableStateOf(false) }
     var matchToEdit by remember { mutableStateOf<MatchItem?>(null) }
     var matchForRoomCredentials by remember { mutableStateOf<MatchItem?>(null) }
     var matchToDelete by remember { mutableStateOf<MatchItem?>(null) }
 
-    val filteredMatches = remember(matches, matchFilter) {
-        when (matchFilter) {
-            "Daily" -> matches.filter { it.name.contains("Daily", ignoreCase = true) }
-            "Weekly" -> matches.filter { it.name.contains("Weekly", ignoreCase = true) }
-            else -> matches
+    val filteredMatches = remember(matches, matchFilter, statusFilter) {
+        val filtered = matches.filter { match ->
+            val matchesCategory = when (matchFilter) {
+                "Daily" -> match.name.contains("Daily", ignoreCase = true)
+                "Weekly" -> match.name.contains("Weekly", ignoreCase = true)
+                else -> true
+            }
+            val matchesStatus = when (statusFilter) {
+                "All" -> true
+                "Ongoing" -> com.example.data.model.MatchScheduleUtils.isMatchOngoing(match)
+                "Upcoming" -> com.example.data.model.MatchScheduleUtils.isMatchUpcoming(match)
+                "Completed" -> com.example.data.model.MatchScheduleUtils.isMatchCompleted(match)
+                else -> true
+            }
+            matchesCategory && matchesStatus
+        }
+        when (statusFilter) {
+            "Upcoming" -> filtered.sortedBy { com.example.data.model.MatchScheduleUtils.getMatchTimestamp(it) }
+            "Completed" -> filtered.sortedByDescending { com.example.data.model.MatchScheduleUtils.getMatchTimestamp(it) }
+            else -> filtered.sortedBy { com.example.data.model.MatchScheduleUtils.getMatchTimestamp(it) }
         }
     }
 
@@ -287,6 +313,30 @@ fun AdminMatchesTab(
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("New Match", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Status Filter Chips (All, Ongoing, Upcoming, Completed)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Ongoing", "Upcoming", "Completed").forEach { status ->
+                FilterChip(
+                    selected = statusFilter == status,
+                    onClick = { statusFilter = status },
+                    label = { Text(status) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = if (status == "Ongoing") AdminSuccess.copy(alpha = 0.2f)
+                            else if (status == "Completed") Color(0xFF37474F)
+                            else MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = if (status == "Ongoing") AdminSuccess
+                            else if (status == "Completed") Color(0xFFCFD8DC)
+                            else MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
             }
         }
 
@@ -324,7 +374,8 @@ fun AdminMatchesTab(
                         candidateCount = candidateCount,
                         onEdit = { matchToEdit = match },
                         onSendRoomId = { matchForRoomCredentials = match },
-                        onDelete = { matchToDelete = match }
+                        onDelete = { matchToDelete = match },
+                        onViewCandidates = { onViewCandidatesForMatch(match.id) }
                     )
                 }
             }
@@ -417,7 +468,8 @@ fun AdminMatchCard(
     candidateCount: Int,
     onEdit: () -> Unit,
     onSendRoomId: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onViewCandidates: () -> Unit = {}
 ) {
     val isDaily = match.name.contains("Daily", ignoreCase = true)
     val isWeekly = match.name.contains("Weekly", ignoreCase = true)
@@ -446,6 +498,29 @@ fun AdminMatchCard(
                             fontWeight = FontWeight.Bold,
                             color = if (isDaily) AdminPrimary else AdminGold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = when (match.effectiveStatus) {
+                            MatchStatus.COMPLETED -> Color(0xFF37474F)
+                            MatchStatus.LIVE -> AdminAlert.copy(alpha = 0.2f)
+                            MatchStatus.UPCOMING -> AdminPrimary.copy(alpha = 0.15f)
+                            else -> AdminSuccess.copy(alpha = 0.15f)
+                        },
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = match.effectiveStatus.label.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = when (match.effectiveStatus) {
+                                MatchStatus.COMPLETED -> Color(0xFFB0BEC5)
+                                MatchStatus.LIVE -> AdminAlert
+                                MatchStatus.UPCOMING -> AdminPrimary
+                                else -> AdminSuccess
+                            },
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                     Spacer(Modifier.width(6.dp))
@@ -534,18 +609,37 @@ fun AdminMatchCard(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onSendRoomId,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.height(28.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(12.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (match.roomId.isNotBlank()) "Update Room" else "Send Room ID",
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Button(
+                            onClick = onViewCandidates,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.height(28.dp).testTag("admin_match_view_candidates_${match.id}")
+                        ) {
+                            Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(12.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Players ($candidateCount)",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onSendRoomId,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(12.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (match.roomId.isNotBlank()) "Update Room" else "Send Room ID",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
             }
@@ -560,38 +654,136 @@ fun AdminMatchCard(
 fun AdminCandidatesTab(
     matches: List<MatchItem>,
     registrations: List<MatchRegistration>,
-    viewModel: TournamentViewModel
+    viewModel: TournamentViewModel,
+    initialSelectedMatchId: Long = 0L
 ) {
-    var selectedMatchId by remember { mutableLongStateOf(0L) }
+    val context = LocalContext.current
+    var selectedMatchId by remember(initialSelectedMatchId) { mutableLongStateOf(initialSelectedMatchId) }
     var searchQuery by remember { mutableStateOf("") }
+    var prizeStatusFilter by remember { mutableStateOf("All") }
+    var candidateForPrize by remember { mutableStateOf<MatchRegistration?>(null) }
     var candidateForRoomCredentials by remember { mutableStateOf<MatchRegistration?>(null) }
     var showBroadcastDialogForMatch by remember { mutableStateOf<MatchItem?>(null) }
 
-    val filteredRegistrations = remember(registrations, selectedMatchId, searchQuery) {
+    val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+    val filteredRegistrations = remember(registrations, selectedMatchId, searchQuery, prizeStatusFilter) {
         registrations.filter { reg ->
             val matchMatches = if (selectedMatchId == 0L) true else reg.matchId == selectedMatchId
             val queryMatches = if (searchQuery.isBlank()) true else {
                 reg.candidateName.contains(searchQuery, ignoreCase = true) ||
                 reg.gameUid.contains(searchQuery, ignoreCase = true) ||
-                reg.phoneOrEmail.contains(searchQuery, ignoreCase = true)
+                reg.level.toString().contains(searchQuery, ignoreCase = true) ||
+                reg.email.contains(searchQuery, ignoreCase = true) ||
+                reg.phone.contains(searchQuery, ignoreCase = true) ||
+                reg.phoneOrEmail.contains(searchQuery, ignoreCase = true) ||
+                reg.matchTitle.contains(searchQuery, ignoreCase = true)
             }
-            matchMatches && queryMatches
+            val prizeMatches = when (prizeStatusFilter) {
+                "Prize Sent" -> reg.prizeSent
+                "Prize Pending" -> !reg.prizeSent
+                "Paid" -> reg.paymentStatus.equals("Paid", ignoreCase = true)
+                else -> true
+            }
+            matchMatches && queryMatches && prizeMatches
         }
     }
 
+    val totalCandidatesCount = registrations.size
+    val paidCandidatesCount = registrations.count { it.paymentStatus.equals("Paid", ignoreCase = true) }
+    val totalPrizeDistributed = registrations.filter { it.prizeSent }.sumOf { it.prizeWon }
+    val prizeSentCount = registrations.count { it.prizeSent }
+    val prizePendingCount = registrations.count { !it.prizeSent }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        // Stats Overview Banner
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Total Players",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = "$totalCandidatesCount",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                color = AdminSuccess.copy(alpha = 0.15f)
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Status: Paid",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AdminSuccess
+                    )
+                    Text(
+                        text = "$paidCandidatesCount",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AdminSuccess
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.weight(1.2f),
+                shape = RoundedCornerShape(10.dp),
+                color = AdminGold.copy(alpha = 0.15f)
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Prize Sent",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AdminGold
+                    )
+                    Text(
+                        text = "₹$totalPrizeDistributed",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AdminGold
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Search Bar
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search by candidate name or game UID...") },
+            placeholder = { Text("Search by player name, Game UID, level, email, phone...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotBlank()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().testTag("admin_candidate_search_input")
         )
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Match Filter Row
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -600,7 +792,7 @@ fun AdminCandidatesTab(
                 FilterChip(
                     selected = selectedMatchId == 0L,
                     onClick = { selectedMatchId = 0L },
-                    label = { Text("All Matches (${registrations.size})") }
+                    label = { Text("All Matches ($totalCandidatesCount)") }
                 )
             }
             items(matches, key = { it.id }) { match ->
@@ -613,7 +805,31 @@ fun AdminCandidatesTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Status Filter Chips
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            listOf(
+                "All" to "All ($totalCandidatesCount)",
+                "Paid" to "Paid ($paidCandidatesCount)",
+                "Prize Sent" to "Prize Sent ($prizeSentCount)",
+                "Prize Pending" to "Prize Pending ($prizePendingCount)"
+            ).forEach { (key, label) ->
+                FilterChip(
+                    selected = prizeStatusFilter == key,
+                    onClick = { prizeStatusFilter = key },
+                    label = { Text(label, fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = if (key == "Prize Sent") AdminGold.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primaryContainer
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         if (selectedMatchId != 0L) {
             val selectedMatch = matches.find { it.id == selectedMatchId }
@@ -636,7 +852,7 @@ fun AdminCandidatesTab(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                "Send credentials to all ${filteredRegistrations.size} registered candidates for this match.",
+                                "Send Free Fire credentials to all ${filteredRegistrations.size} registered players for this match.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
@@ -659,31 +875,67 @@ fun AdminCandidatesTab(
 
         if (filteredRegistrations.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "No registered candidates found",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.PersonOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "No registered candidates found",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         } else {
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filteredRegistrations, key = { it.id }) { reg ->
                     AdminCandidateCard(
                         registration = reg,
+                        allAccounts = allAccounts,
                         onTogglePayment = {
-                            val newStatus = if (reg.paymentStatus == "Paid") "Pending" else "Paid"
+                            val newStatus = if (reg.paymentStatus.equals("Paid", ignoreCase = true)) "Pending" else "Paid"
                             viewModel.updateRegistrationPaymentStatus(reg.id, newStatus)
                         },
                         onSendRoomId = {
                             candidateForRoomCredentials = reg
+                        },
+                        onSendPrize = {
+                            candidateForPrize = reg
+                        },
+                        onQuickSendPrize = { amount ->
+                            viewModel.sendCandidatePrizeMoney(
+                                registration = reg,
+                                amount = amount,
+                                positionOrNote = "Match Prize"
+                            )
                         }
                     )
                 }
             }
         }
+    }
+
+    if (candidateForPrize != null) {
+        SendCandidatePrizeDialog(
+            candidate = candidateForPrize!!,
+            onDismiss = { candidateForPrize = null },
+            onSendPrize = { amount, positionOrNote ->
+                viewModel.sendCandidatePrizeMoney(
+                    registration = candidateForPrize!!,
+                    amount = amount,
+                    positionOrNote = positionOrNote
+                ) {
+                    candidateForPrize = null
+                }
+            }
+        )
     }
 
     if (showBroadcastDialogForMatch != null) {
@@ -743,100 +995,323 @@ fun AdminCandidatesTab(
 fun AdminCandidateCard(
     registration: MatchRegistration,
     onTogglePayment: () -> Unit,
-    onSendRoomId: () -> Unit
+    onSendRoomId: () -> Unit,
+    onSendPrize: () -> Unit,
+    onQuickSendPrize: (Int) -> Unit = {},
+    allAccounts: List<UserAccount> = emptyList()
 ) {
+    val context = LocalContext.current
     val isPaid = registration.paymentStatus.equals("Paid", ignoreCase = true)
 
+    val matchedAccount = allAccounts.find {
+        (it.id > 0 && it.id == registration.userAccountId) ||
+        (registration.email.isNotBlank() && it.email.equals(registration.email, ignoreCase = true)) ||
+        (registration.phone.isNotBlank() && it.phone == registration.phone) ||
+        (registration.gameUid.isNotBlank() && it.gameUid == registration.gameUid) ||
+        (registration.candidateName.isNotBlank() && it.name.equals(registration.candidateName, ignoreCase = true))
+    }
+
+    val accountIdentity = matchedAccount?.let { acc ->
+        when {
+            acc.email.isNotBlank() && acc.phone.isNotBlank() -> "${acc.email} • ${acc.phone}"
+            acc.email.isNotBlank() -> acc.email
+            acc.phone.isNotBlank() -> acc.phone
+            acc.username.isNotBlank() -> acc.username
+            else -> ""
+        }
+    }?.ifBlank { null } ?: run {
+        when {
+            registration.email.isNotBlank() && registration.phone.isNotBlank() -> "${registration.email} • ${registration.phone}"
+            registration.email.isNotBlank() -> registration.email
+            registration.phone.isNotBlank() -> registration.phone
+            registration.phoneOrEmail.isNotBlank() -> registration.phoneOrEmail
+            registration.applicantUid.isNotBlank() -> registration.applicantUid
+            else -> "Not available"
+        }
+    }
+
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+        border = BorderStroke(
+            1.dp,
+            if (registration.prizeSent) AdminGold.copy(alpha = 0.4f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+        ),
         modifier = Modifier.fillMaxWidth().testTag("admin_candidate_card_${registration.id}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            // Header: Only Candidate Name, Game UID, and Account Identity used while creating this app account
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            Icons.Default.Person,
+                            Icons.Default.SportsEsports,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
+                        // 1. Name of Candidate
                         Text(
-                            text = registration.candidateName,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            text = registration.candidateName.ifBlank { "Candidate" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "Game UID: ${registration.gameUid}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        // 2. Game UID
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .clickable {
+                                    if (registration.gameUid.isNotBlank()) {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Game UID", registration.gameUid))
+                                        Toast.makeText(context, "Game UID Copied: ${registration.gameUid}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                        ) {
+                            Icon(
+                                Icons.Default.SportsEsports,
+                                contentDescription = "Game UID",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Game UID: ${registration.gameUid.ifBlank { "Not provided" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (registration.gameUid.isNotBlank()) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = "Copy UID",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
+
+                        // 3. Account Identity used while creating this app account
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .clickable {
+                                    if (accountIdentity.isNotBlank() && accountIdentity != "Not available") {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Account Identity", accountIdentity))
+                                        Toast.makeText(context, "Account Identity Copied: $accountIdentity", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                        ) {
+                            Icon(
+                                imageVector = if (accountIdentity.contains("@")) Icons.Default.Email else if (accountIdentity.any { it.isDigit() }) Icons.Default.Phone else Icons.Default.AccountCircle,
+                                contentDescription = "Account Identity",
+                                tint = AdminSuccess,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Account: $accountIdentity",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (accountIdentity.isNotBlank() && accountIdentity != "Not available") {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = "Copy Account Identity",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                Surface(
-                    color = if (isPaid) AdminSuccess.copy(alpha = 0.15f) else AdminAlert.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.clickable { onTogglePayment() }
+                // Right Column: Payment Status 'PAID' Chip and BELOW IT: Small Enter Column for Prize Amount Enter
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Payment Status: 'PAID' / 'PENDING'
+                    Surface(
+                        color = if (isPaid) AdminSuccess.copy(alpha = 0.15f) else AdminAlert.copy(alpha = 0.15f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.clickable { onTogglePayment() }.testTag("candidate_payment_status_${registration.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.Pending,
+                                contentDescription = null,
+                                tint = if (isPaid) AdminSuccess else AdminAlert,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isPaid) "PAID" else "PENDING",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (isPaid) AdminSuccess else AdminAlert
+                            )
+                        }
+                    }
+
+                    // BELOW THE PAID: Small Enter Column for Prize Amount Enter
+                    var quickPrizeAmount by remember(registration.id, registration.prizeWon) {
+                        mutableStateOf(if (registration.prizeWon > 0) registration.prizeWon.toString() else "")
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        horizontalArrangement = Arrangement.End
                     ) {
-                        Icon(
-                            imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.Pending,
-                            contentDescription = null,
-                            tint = if (isPaid) AdminSuccess else AdminAlert,
-                            modifier = Modifier.size(14.dp)
+                        OutlinedTextField(
+                            value = quickPrizeAmount,
+                            onValueChange = { quickPrizeAmount = it.filter { ch -> ch.isDigit() }.take(6) },
+                            placeholder = {
+                                Text(
+                                    "Prize ₹",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                )
+                            },
+                            leadingIcon = {
+                                Text(
+                                    text = "₹",
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 12.sp,
+                                    color = AdminGold,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, fontSize = 12.sp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AdminGold,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(38.dp)
+                                .testTag("quick_prize_input_${registration.id}")
                         )
+
                         Spacer(Modifier.width(4.dp))
+
+                        IconButton(
+                            onClick = {
+                                val amount = quickPrizeAmount.toIntOrNull() ?: 500
+                                onQuickSendPrize(amount)
+                                Toast.makeText(context, "₹$amount Prize Money sent to ${registration.candidateName}!", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(AdminGold, shape = RoundedCornerShape(8.dp))
+                                .testTag("quick_send_prize_btn_${registration.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Send,
+                                contentDescription = "Send Prize",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    if (registration.prizeSent) {
+                        Surface(
+                            color = AdminGold.copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = "Sent: ₹${registration.prizeWon} ✓",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = AdminGold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Prize Money Status Banner
+            if (registration.prizeSent) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = AdminGold.copy(alpha = 0.15f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, AdminGold.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.EmojiEvents,
+                                contentDescription = null,
+                                tint = AdminGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Prize Sent: ₹${registration.prizeWon} (${registration.prizePosition.ifBlank { "Winner" }})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AdminGold
+                            )
+                        }
                         Text(
-                            text = if (isPaid) "PAID" else "PENDING",
+                            text = "CREDITED ✓",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPaid) AdminSuccess else AdminAlert
+                            fontWeight = FontWeight.Black,
+                            color = AdminSuccess
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("Match", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(registration.matchTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Column {
-                    Text("Entry Fee", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("₹${registration.entryFee}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                }
-                Column {
-                    Text("Contact", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(registration.phoneOrEmail.ifBlank { "N/A" }, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
+            // Room Credentials Status Row
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
                 shape = RoundedCornerShape(8.dp),
@@ -848,45 +1323,322 @@ fun AdminCandidateCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (registration.roomId.isNotBlank()) {
-                        Text(
-                            text = "Room: ${registration.roomId} | Pass: ${registration.roomPassword}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AdminSuccess,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Key, contentDescription = null, tint = AdminSuccess, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Room: ${registration.roomId} | Pass: ${registration.roomPassword}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AdminSuccess,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     } else {
                         Text(
-                            text = "Room credentials not sent",
+                            text = "Room credentials pending",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    Row {
-                        TextButton(
-                            onClick = onTogglePayment,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Text(
-                                if (isPaid) "Mark Pending" else "Mark Paid",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = onSendRoomId,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Text("Send Room", style = MaterialTheme.typography.labelSmall)
-                        }
+                    TextButton(
+                        onClick = onTogglePayment,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text(
+                            if (isPaid) "Mark Pending" else "Mark Paid",
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Action Buttons: Send Prize Money & Send Room ID
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Send Prize Money Feature Button
+                Button(
+                    onClick = onSendPrize,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (registration.prizeSent) AdminGold.copy(alpha = 0.85f) else AdminGold
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1.3f).height(38.dp).testTag("send_prize_money_button_${registration.id}")
+                ) {
+                    Icon(
+                        Icons.Default.EmojiEvents,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (registration.prizeSent) "Send Again (₹)" else "Send Prize Money",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                }
+
+                // Send Room Credentials Button
+                OutlinedButton(
+                    onClick = onSendRoomId,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).height(38.dp).testTag("send_room_credentials_button_${registration.id}")
+                ) {
+                    Icon(
+                        Icons.Default.VpnKey,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Send Room", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
     }
+}
+
+@Composable
+fun SendCandidatePrizeDialog(
+    candidate: MatchRegistration,
+    onDismiss: () -> Unit,
+    onSendPrize: (amount: Int, positionOrNote: String) -> Unit
+) {
+    var amountInput by remember { mutableStateOf("100") }
+    var selectedPosition by remember { mutableStateOf("1st Place Winner 🥇") }
+    var noteInput by remember { mutableStateOf("Match Prize Payout") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val presetAmounts = listOf(50, 100, 200, 500, 1000)
+    val positionOptions = listOf(
+        "1st Place Winner 🥇",
+        "2nd Place 🥈",
+        "3rd Place 🥉",
+        "Top Fragger / MVP 🎯",
+        "Participation Reward 🎖️"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.EmojiEvents,
+                        contentDescription = null,
+                        tint = AdminGold,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Send Prize Money",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Target Candidate Info Summary
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = candidate.candidateName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "Level ${candidate.level}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Game UID: ${candidate.gameUid}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (candidate.email.isNotBlank()) {
+                            Text(
+                                text = "Email: ${candidate.email}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (candidate.phone.isNotBlank()) {
+                            Text(
+                                text = "Phone: ${candidate.phone}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (candidate.email.isBlank() && candidate.phone.isBlank() && candidate.phoneOrEmail.isNotBlank()) {
+                            Text(
+                                text = "Contact: ${candidate.phoneOrEmail}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "Match: ${candidate.matchTitle}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Prize Amount Selection
+                Text(
+                    text = "Select Prize Amount (₹):",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(presetAmounts) { amt ->
+                        FilterChip(
+                            selected = amountInput == amt.toString(),
+                            onClick = {
+                                amountInput = amt.toString()
+                                errorMessage = null
+                            },
+                            label = { Text("₹$amt") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AdminGold.copy(alpha = 0.25f)
+                            )
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = {
+                        amountInput = it.filter { ch -> ch.isDigit() }
+                        errorMessage = null
+                    },
+                    label = { Text("Prize Amount (₹)") },
+                    prefix = { Text("₹ ") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = errorMessage != null,
+                    supportingText = {
+                        if (errorMessage != null) Text(errorMessage!!, color = MaterialTheme.colorScheme.error)
+                        else Text("Amount will be directly credited to player's wallet balance")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("prize_amount_input")
+                )
+
+                // Winning Position
+                Text(
+                    text = "Winning Position / Category:",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    positionOptions.forEach { opt ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selectedPosition == opt) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectedPosition == opt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedPosition = opt }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selectedPosition == opt,
+                                    onClick = { selectedPosition = opt }
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = opt,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (selectedPosition == opt) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Custom Note
+                OutlinedTextField(
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    label = { Text("Remarks / Transaction Note") },
+                    placeholder = { Text("e.g. Free Fire Bermuda Solo Match Prize") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("prize_note_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = amountInput.toIntOrNull() ?: 0
+                    if (amt <= 0) {
+                        errorMessage = "Please enter a valid amount greater than 0"
+                        return@Button
+                    }
+                    onSendPrize(amt, selectedPosition)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AdminGold),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("confirm_send_prize_button")
+            ) {
+                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Credit ₹${amountInput.ifBlank { "0" }} to Wallet",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 // -------------------------------------------------------------
@@ -1042,7 +1794,10 @@ fun AdminCustomRoomCard(
     )
     val winnerName = application.winnerName.ifBlank { application.candidateWinnerName.ifBlank { application.hostWinnerName.ifBlank { application.candidateName } } }
     val winnerUid = application.winnerUid.ifBlank { application.candidateWinnerUid.ifBlank { application.hostWinnerUid.ifBlank { application.uid } } }
-    val payoutStr = application.payout.replace("[^0-9]".toRegex(), "").ifBlank { "500" }
+    val singleEntry = application.payout.replace("[^0-9]".toRegex(), "").toIntOrNull() ?: 45
+    val totalPrizePayout = singleEntry * 2
+    val payoutStr = totalPrizePayout.toString()
+    val entryFeeStr = singleEntry.toString()
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -1133,14 +1888,25 @@ fun AdminCustomRoomCard(
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Text(
+                            text = "Entry Fee: ₹$entryFeeStr",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("Prize Pool / Level", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Prize Payout / Level", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = "₹$payoutStr | Lv. ${application.level}",
+                            text = "₹$payoutStr (₹$entryFeeStr + ₹$entryFeeStr)",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
                             color = AdminGold
+                        )
+                        Text(
+                            text = "Lv. ${application.level}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -1478,7 +2244,7 @@ fun AdminCustomRoomCard(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Refund Entry Fee (₹$payoutStr)", fontWeight = FontWeight.Bold)
+                        Text("Refund Entry Fee (₹$entryFeeStr)", fontWeight = FontWeight.Bold)
                     }
 
                     if (application.isReported) {
@@ -1620,21 +2386,16 @@ fun CreateOrEditMatchDialog(
 ) {
     val isEdit = existingMatch != null
 
-    val dateOptions = remember {
-        val dateFormat = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault())
-        (0 until 12).map { offset ->
-            val cal = java.util.Calendar.getInstance()
-            cal.add(java.util.Calendar.DAY_OF_YEAR, offset)
-            val dStr = dateFormat.format(cal.time)
-            when (offset) {
-                0 -> "Today, $dStr"
-                1 -> "Tomorrow, $dStr"
-                else -> dStr
-            }
-        }
+    val currentDayKey = com.example.data.model.MatchScheduleUtils.getCurrentDayKey()
+    val dateOptions = remember(currentDayKey) {
+        com.example.data.model.MatchScheduleUtils.getUpcomingDateOptions(12)
     }
     val timeOptions = remember {
-        listOf("10:00 AM", "11:00 AM", "12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM", "4:00 PM", "5:00 PM", "6:00 PM", "7:00 PM", "8:00 PM", "9:00 PM", "10:00 PM")
+        listOf(
+            "10:00 AM", "11:00 AM", "12:00 PM", "1:00 PM", "2:00 PM",
+            "3:00 PM", "4:00 PM", "5:00 PM", "6:00 PM", "7:00 PM",
+            "8:00 PM", "9:00 PM", "10:00 PM", "10:30 PM", "11:00 PM", "11:30 PM"
+        )
     }
 
     var dateExpanded by remember { mutableStateOf(false) }
@@ -1652,18 +2413,7 @@ fun CreateOrEditMatchDialog(
     var dateStr by remember {
         mutableStateOf(
             if (existingMatch?.date?.isNotBlank() == true) {
-                val dateFormat = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault())
-                val todayStr = dateFormat.format(java.util.Calendar.getInstance().time)
-                val tomCal = java.util.Calendar.getInstance()
-                tomCal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                val tomStr = dateFormat.format(tomCal.time)
-                val raw = existingMatch.date.trim()
-                when {
-                    raw.equals("Today", ignoreCase = true) || raw.equals(todayStr, ignoreCase = true) -> "Today, $todayStr"
-                    raw.equals("Tomorrow", ignoreCase = true) || raw.equals(tomStr, ignoreCase = true) -> "Tomorrow, $tomStr"
-                    raw.startsWith("Today, ", ignoreCase = true) || raw.startsWith("Tomorrow, ", ignoreCase = true) -> raw
-                    else -> raw
-                }
+                com.example.data.model.formatMatchDisplayDate(existingMatch.date).ifBlank { existingMatch.date.trim() }
             } else dateOptions.first()
         )
     }
@@ -1839,65 +2589,27 @@ fun CreateOrEditMatchDialog(
                     )
                 }
 
-                // Format Selection: Vertical Column Dropdown after click (Solo / Duo)
-                @OptIn(ExperimentalMaterial3Api::class)
-                ExposedDropdownMenuBox(
+                // Format Selection: In-layout selector (Solo / Duo)
+                InlineDropdownSelector(
+                    value = formatStr,
+                    label = "MATCH FORMAT",
+                    placeholder = "Select Solo or Duo",
                     expanded = formatExpanded,
-                    onExpandedChange = { formatExpanded = !formatExpanded },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = formatStr,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("MATCH FORMAT") },
-                        placeholder = { Text("Select Solo or Duo") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = formatExpanded) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor()
-                            .testTag("admin_format_select")
-                    )
-                    ExposedDropdownMenu(
-                        expanded = formatExpanded,
-                        onDismissRequest = { formatExpanded = false }
-                    ) {
-                        formatOptions.forEach { option ->
-                            val isSelected = formatStr.equals(option, ignoreCase = true)
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = option,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (option == "Solo") Icons.Default.Person else Icons.Default.Group,
-                                        contentDescription = null,
-                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                trailingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                } else null,
-                                onClick = {
-                                    formatStr = option
-                                    formatExpanded = false
-                                },
-                                modifier = Modifier.testTag("admin_format_option_${option.lowercase()}")
-                            )
+                    onExpandedChange = {
+                        formatExpanded = it
+                        if (it) {
+                            dateExpanded = false
+                            timeExpanded = false
                         }
+                    },
+                    options = formatOptions,
+                    onSelect = { formatStr = it },
+                    fieldTestTag = "admin_format_select",
+                    optionTestTagPrefix = "admin_format_option_",
+                    leadingIconForOption = { option ->
+                        if (option == "Solo") Icons.Default.Person else Icons.Default.Group
                     }
-                }
+                )
 
                 OutlinedTextField(
                     value = maxPlayersStr,
@@ -1908,76 +2620,65 @@ fun CreateOrEditMatchDialog(
                     modifier = Modifier.fillMaxWidth().testTag("admin_max_players_input")
                 )
 
-                // Match Schedule: Date & Time Dropdowns (identical to Create Custom Profile form)
-                @OptIn(ExperimentalMaterial3Api::class)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Date Dropdown (showing only first day's date)
-                    ExposedDropdownMenuBox(
-                        expanded = dateExpanded,
-                        onExpandedChange = { dateExpanded = !dateExpanded },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        OutlinedTextField(
-                            value = dateStr,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("DATE") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dateExpanded) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor()
-                                .testTag("admin_date_select")
-                        )
-                        ExposedDropdownMenu(
-                            expanded = dateExpanded,
-                            onDismissRequest = { dateExpanded = false }
-                        ) {
-                            dateOptions.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option) },
-                                    onClick = {
-                                        dateStr = option
-                                        dateExpanded = false
-                                    }
-                                )
-                            }
+                // Match Schedule: Date & Time Vertical Column Selectors
+                InlineDropdownSelector(
+                    value = dateStr,
+                    label = "DATE",
+                    expanded = dateExpanded,
+                    onExpandedChange = {
+                        dateExpanded = it
+                        if (it) {
+                            timeExpanded = false
+                            formatExpanded = false
                         }
-                    }
+                    },
+                    options = dateOptions,
+                    onSelect = { dateStr = it },
+                    fieldTestTag = "admin_date_select"
+                )
+                InlineDropdownSelector(
+                    value = timeStr,
+                    label = "TIME",
+                    expanded = timeExpanded,
+                    onExpandedChange = {
+                        timeExpanded = it
+                        if (it) {
+                            dateExpanded = false
+                            formatExpanded = false
+                        }
+                    },
+                    options = timeOptions,
+                    onSelect = { timeStr = it },
+                    fieldTestTag = "admin_time_select"
+                )
 
-                    // Match Time Dropdown
-                    ExposedDropdownMenuBox(
-                        expanded = timeExpanded,
-                        onExpandedChange = { timeExpanded = !timeExpanded },
-                        modifier = Modifier.weight(1f)
+                // Schedule Filter Preview (Shows user exactly where the match will be visible)
+                val isTodaySchedule = com.example.data.model.MatchScheduleUtils.isMatchDateToday(dateStr)
+                val isUpcomingSchedule = com.example.data.model.MatchScheduleUtils.isMatchDateTomorrowOrFuture(dateStr)
+                Surface(
+                    color = if (isTodaySchedule) AdminSuccess.copy(alpha = 0.12f) else AdminPrimary.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (isTodaySchedule) AdminSuccess.copy(alpha = 0.3f) else AdminPrimary.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
-                            value = timeStr,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("TIME") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = timeExpanded) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor()
-                                .testTag("admin_time_select")
+                        Icon(
+                            imageVector = if (isTodaySchedule) Icons.Default.PlayCircle else Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = if (isTodaySchedule) AdminSuccess else AdminPrimary,
+                            modifier = Modifier.size(16.dp)
                         )
-                        ExposedDropdownMenu(
-                            expanded = timeExpanded,
-                            onDismissRequest = { timeExpanded = false }
-                        ) {
-                            timeOptions.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option) },
-                                    onClick = {
-                                        timeStr = option
-                                        timeExpanded = false
-                                    }
-                                )
-                            }
-                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isTodaySchedule) "Visible in: 'All' and 'Ongoing' filters (moves to 'Completed' when match time passes)"
+                                   else if (isUpcomingSchedule) "Visible in: 'All' and 'Upcoming' filters"
+                                   else "Visible in: 'All' filter",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (isTodaySchedule) AdminSuccess else AdminPrimary
+                        )
                     }
                 }
 
@@ -2122,7 +2823,9 @@ fun SendWinningAmountDialog(
     }
 
     val initialWinnerUid = application.winnerUid.ifBlank { application.candidateWinnerUid.ifBlank { application.hostWinnerUid.ifBlank { application.uid } } }
-    val initialAmount = application.payout.replace("[^0-9]".toRegex(), "").ifBlank { "500" }
+    val singleEntry = application.payout.replace("[^0-9]".toRegex(), "").toIntOrNull() ?: 45
+    val totalPrizePayout = singleEntry * 2
+    val initialAmount = totalPrizePayout.toString()
 
     var winnerUid by remember { mutableStateOf(initialWinnerUid) }
     var winnerName by remember { mutableStateOf(application.winnerName.ifBlank { application.candidateWinnerName.ifBlank { application.hostWinnerName.ifBlank { application.candidateName } } }) }
@@ -2151,6 +2854,12 @@ fun SendWinningAmountDialog(
                             fontWeight = FontWeight.Bold,
                             color = AdminGold
                         )
+                        Text(
+                            text = "Full Prize Payout: ₹$totalPrizePayout (Sum of both entry payouts: ₹$singleEntry + ₹$singleEntry = ₹$totalPrizePayout)",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = AdminGold
+                        )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "Disburse full winning prize to verified winner's in-app wallet balance.",
                             style = MaterialTheme.typography.bodySmall,
@@ -2223,10 +2932,11 @@ fun AdminRefundDialog(
         onDismiss()
     }
 
-    val defaultAmount = application.payout.replace("[^0-9]".toRegex(), "").ifBlank { "500" }
+    val singleEntry = application.payout.replace("[^0-9]".toRegex(), "").toIntOrNull() ?: 45
+    val defaultAmount = singleEntry.toString()
     var targetUid by remember { mutableStateOf(application.uid) }
     var amountStr by remember { mutableStateOf(defaultAmount) }
-    var refundReason by remember { mutableStateOf(if (application.isReported) "Dispute Approved - Full Refund" else "Match Entry Fee Refund") }
+    var refundReason by remember { mutableStateOf(if (application.isReported) "Dispute Approved - Entry Fee Refund" else "Match Entry Fee Refund") }
 
     AlertDialog(
         onDismissRequest = safeDismiss,
@@ -2246,13 +2956,13 @@ fun AdminRefundDialog(
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
-                            text = "Refund to Candidate: ${application.candidateName}",
+                            text = "Refund to Candidate: ${application.candidateName} (₹$singleEntry)",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = AdminOrange
                         )
                         Text(
-                            text = "Refund entry fee or match deposit directly to player wallet balance.",
+                            text = "Refund entry fee (₹$singleEntry) directly to player wallet balance.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.model.AuthStatus
+import com.example.data.model.MatchScheduleUtils
+import com.example.data.model.formatMatchDisplayDate
+import com.example.data.model.isHostedBy
 import com.example.ui.auth.AuthScreen
 import com.example.ui.components.BottomNavBar
 import com.example.ui.custom.CustomScreen
@@ -73,7 +77,7 @@ fun AppNavigation(
       Box(
         modifier = modifier
           .fillMaxSize()
-          .background(MaterialTheme.colorScheme.background),
+          .background(androidx.compose.ui.graphics.Color.White),
         contentAlignment = Alignment.Center
       ) {
         Column(
@@ -138,6 +142,9 @@ fun AuthenticatedAppContent(
   val context = androidx.compose.ui.platform.LocalContext.current
   val allMatches by viewModel.filteredMatches.collectAsStateWithLifecycle()
   val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+  val firestoreProfiles by viewModel.firestoreCustomProfiles.collectAsStateWithLifecycle()
+  val authStatus by viewModel.authStatus.collectAsStateWithLifecycle()
+  val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
 
   // App-level notification listener strictly for matches the candidate is registered for
   LaunchedEffect(allMatches, isAdmin) {
@@ -155,6 +162,49 @@ fun AuthenticatedAppContent(
           snackbarHostState.showSnackbar("Room ID & Password released for ${match.name}!")
         }
       }
+    }
+  }
+
+  // App-level notification listener for room creators when a custom room passes its scheduled date & time
+  LaunchedEffect(firestoreProfiles, authStatus, userProfile) {
+    val activeAccount = (authStatus as? AuthStatus.LoggedIn)?.account
+    val currentAuthUid = try {
+      com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
+    } catch (_: Exception) {
+      ""
+    }
+    val nowMillis = System.currentTimeMillis()
+    val expiredHostedRooms = firestoreProfiles.filter { profile ->
+      !profile.id.startsWith("demo_") &&
+      !profile.id.startsWith("sample_") &&
+      !profile.id.startsWith("fake_") &&
+      !profile.id.startsWith("room_") &&
+      profile.isHostedBy(currentAuthUid, activeAccount, userProfile) &&
+      MatchScheduleUtils.isCustomProfileExpired(profile.day, profile.time, nowMillis)
+    }
+    var newlyNotifiedRoom: com.example.data.model.CustomProfile? = null
+    var newlyNotifiedCount = 0
+    expiredHostedRooms.forEach { profile ->
+      val key = "expired_room_${profile.id}_${profile.day}_${profile.time}"
+      val displayDate = formatMatchDisplayDate(profile.day).ifBlank { profile.day }
+      val notified = com.example.worker.NotificationManagerHelper.showImmediateNotificationOnce(
+        context = context,
+        key = key,
+        title = "Room Schedule Completed: ${profile.name}",
+        message = "Your custom room '${profile.name}' ($displayDate at ${profile.time}) has expired and is hidden from the Custom filter. Edit date & time to republish, or delete it."
+      )
+      if (notified) {
+        if (newlyNotifiedRoom == null) newlyNotifiedRoom = profile
+        newlyNotifiedCount++
+      }
+    }
+    if (newlyNotifiedCount > 0) {
+      val msg = if (newlyNotifiedCount == 1 && newlyNotifiedRoom != null) {
+        "Room '${newlyNotifiedRoom!!.name}' schedule completed — edit date & time or delete it."
+      } else {
+        "$newlyNotifiedCount custom rooms expired — edit date & time or delete them."
+      }
+      snackbarHostState.showSnackbar(msg)
     }
   }
 
@@ -233,15 +283,19 @@ fun MainContainerScreen(
 
   Scaffold(
     bottomBar = {
-      BottomNavBar(
-        selectedTab = selectedTab,
-        onTabSelected = { viewModel.selectTab(it) },
-        isAdmin = isAdmin
-      )
+      val density = androidx.compose.ui.platform.LocalDensity.current
+      val isImeVisible = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density) > 0
+      if (!isImeVisible) {
+        BottomNavBar(
+          selectedTab = selectedTab,
+          onTabSelected = { viewModel.selectTab(it) },
+          isAdmin = isAdmin
+        )
+      }
     },
     contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
     snackbarHost = { SnackbarHost(snackbarHostState) },
-    modifier = modifier.fillMaxSize().imePadding()
+    modifier = modifier.fillMaxSize()
   ) { innerPadding ->
     AnimatedContent(
       targetState = selectedTab,

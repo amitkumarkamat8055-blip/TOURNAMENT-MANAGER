@@ -72,6 +72,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -113,7 +114,19 @@ import com.example.data.model.PrizeBreakdown
 import com.example.data.model.isDailyMatch
 import com.example.data.model.getEffectivePerKill
 import com.example.data.model.displayDate
+import com.example.data.model.effectiveStatus
+import com.example.data.model.MatchRegistration
+import com.example.ui.admin.AdminCandidateCard
+import com.example.ui.admin.SendCandidatePrizeDialog
 import com.example.ui.admin.SendRoomIdDialog
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.ContactMail
+import androidx.compose.material.icons.filled.Pending
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import com.example.ui.components.MatchNumberBadge
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.AlertRed
@@ -147,6 +160,10 @@ fun MatchDetailsScreen(
   var showEditPrizeDialog by remember { mutableStateOf(false) }
   var showEditLevelDialog by remember { mutableStateOf(false) }
   var showDeleteMatchDialog by remember { mutableStateOf(false) }
+  var candidateForPrize by remember { mutableStateOf<MatchRegistration?>(null) }
+  var candidateForRoomCredentials by remember { mutableStateOf<MatchRegistration?>(null) }
+  var candidateSearchQuery by remember { mutableStateOf("") }
+  var candidatePrizeFilter by remember { mutableStateOf("All") }
   var currentTimeMillis by remember { mutableStateOf(System.currentTimeMillis()) }
 
   LaunchedEffect(Unit) {
@@ -161,19 +178,45 @@ fun MatchDetailsScreen(
   var gameUidInput by remember { mutableStateOf(userProfile.uid) }
   var gameUidError by remember { mutableStateOf(false) }
 
+  val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+  val activeAccount = remember(allAccounts, userProfile) {
+    allAccounts.find { it.gameUid == userProfile.uid || it.name == userProfile.name }
+      ?: allAccounts.firstOrNull()
+  }
+  var gameLevelInput by remember {
+    mutableStateOf((userProfile.rank.filter { it.isDigit() }.toIntOrNull() ?: 50).toString())
+  }
+  var contactDetailInput by remember(activeAccount, userProfile) {
+    mutableStateOf(
+      listOfNotNull(activeAccount?.email?.ifBlank { null }, activeAccount?.phone?.ifBlank { null })
+        .joinToString(" • ").ifBlank { activeAccount?.username ?: userProfile.uid }
+    )
+  }
+
+  val parsedLevel = remember(gameLevelInput) { gameLevelInput.toIntOrNull() ?: 50 }
+  val candidateEmail = remember(activeAccount, contactDetailInput) {
+    activeAccount?.email?.ifBlank { null }
+      ?: (if (contactDetailInput.contains("@")) contactDetailInput.trim() else "")
+  }
+  val candidatePhone = remember(activeAccount, contactDetailInput) {
+    activeAccount?.phone?.ifBlank { null }
+      ?: (if (contactDetailInput.any { it.isDigit() } && !contactDetailInput.contains("@")) contactDetailInput.trim() else "")
+  }
+
   val upiLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartActivityForResult()
   ) { result ->
-    // In a real app, you would verify the transaction ID with your backend here.
-    // For now, if the UPI intent returns, we assume success or user cancellation and handle via backend.
-    // Here we'll simulate success for demonstration if result is OK.
     if (result.resultCode == android.app.Activity.RESULT_OK) {
       viewModel.joinMatch(
         matchId = currentMatch.id,
         inGameUid = gameUidInput.trim(),
         entryFee = 0, // Deduct 0 from wallet since paid via UPI
         candidateName = gameNameInput.trim().ifBlank { userProfile.name },
-        paymentMethod = "UPI"
+        phoneOrEmail = contactDetailInput.trim(),
+        paymentMethod = "UPI",
+        level = parsedLevel,
+        email = candidateEmail,
+        phone = candidatePhone
       ) { success ->
         if (success) {
           showJoinDialog = false
@@ -351,6 +394,29 @@ fun MatchDetailsScreen(
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(if (currentMatch.isRoomBroadcasted) "ROOM BROADCASTED ✓" else "REGISTERED ✓")
                 }
+              }
+            } else if (currentMatch.effectiveStatus == com.example.data.model.MatchStatus.COMPLETED) {
+              Button(
+                onClick = {},
+                enabled = false,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                  disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                  disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("details_match_completed_button")
+              ) {
+                Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = "MATCH COMPLETED",
+                  style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.sp
+                  )
+                )
               }
             } else {
               Button(
@@ -666,7 +732,7 @@ fun MatchDetailsScreen(
                     }
                   }
 
-                  StatusBadge(status = currentMatch.status)
+                  StatusBadge(status = currentMatch.effectiveStatus)
                 }
 
                 // Bottom Row in Banner: Map & Format Frosted Pill
@@ -1176,7 +1242,7 @@ fun MatchDetailsScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                  text = "Custom Room Access",
+                  text = "Room Information",
                   style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                   color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1807,95 +1873,411 @@ fun MatchDetailsScreen(
           }
         }
 
-        // Participants Preview Section
-        Card(
-          shape = RoundedCornerShape(16.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                  imageVector = Icons.Default.Groups,
-                  contentDescription = null,
-                  tint = NeonCyan,
-                  modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                  text = "Registered Players (${currentMatch.totalPlayers})",
-                  style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onSurface
-                )
-              }
-            }
+        val matchRegistrations = remember(allRegistrations, currentMatch.id) {
+          allRegistrations.filter { it.matchId == currentMatch.id }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Sample Player Roster rows
-            val roster = listOf(
-              Triple("Viper_99", "UID: 9812401", "Squad Leader"),
-              Triple("PhantomSniper", "UID: 4421098", "Assault"),
-              Triple("BlazeFury", "UID: 6732910", "Support"),
-              Triple(if (currentMatch.isJoined) userProfile.name else "GhostRider_X", if (currentMatch.isJoined) "UID: ${currentMatch.userGameUid.ifBlank { userProfile.uid }}" else "UID: 8812903", if (currentMatch.isJoined) "YOU (Registered)" else "Fragger")
-            )
-
-            roster.forEachIndexed { i, (pName, pUid, pRole) ->
+        if (isAdmin) {
+          // =================================================================
+          // FULL ADMIN VIEW & MANAGEMENT OF JOINED CANDIDATES
+          // =================================================================
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth().testTag("admin_candidates_management_card")
+          ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+              // Section Title with Admin Badge
               Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
               ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                  Box(
-                    modifier = Modifier
-                      .size(32.dp)
-                      .clip(CircleShape)
-                      .background(if (pRole.startsWith("YOU")) SuccessGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                  ) {
-                    Icon(
-                      imageVector = Icons.Default.Person,
-                      contentDescription = null,
-                      tint = if (pRole.startsWith("YOU")) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                      modifier = Modifier.size(18.dp)
-                    )
-                  }
-                  Spacer(modifier = Modifier.width(10.dp))
-                  Column {
-                    Text(
-                      text = pName,
-                      style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (pRole.startsWith("YOU")) FontWeight.Bold else FontWeight.Medium
-                      ),
-                      color = if (pRole.startsWith("YOU")) SuccessGreen else MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                      text = pUid,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                  }
+                  Icon(
+                    imageVector = Icons.Default.AdminPanelSettings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(
+                    text = "Joined Candidates Management",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                  )
                 }
 
                 Surface(
                   shape = RoundedCornerShape(6.dp),
-                  color = if (pRole.startsWith("YOU")) SuccessGreen.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
+                  color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                   Text(
-                    text = pRole,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (pRole.startsWith("YOU")) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "${matchRegistrations.size} / ${currentMatch.maxPlayers}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                  )
+                }
+              }
+
+              Spacer(modifier = Modifier.height(12.dp))
+
+              // Admin Candidate Stats Overview
+              val paidCount = matchRegistrations.count { it.paymentStatus.equals("Paid", ignoreCase = true) }
+              val totalPrizeDistributed = matchRegistrations.filter { it.prizeSent }.sumOf { it.prizeWon }
+              val prizeSentCount = matchRegistrations.count { it.prizeSent }
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                Surface(
+                  modifier = Modifier.weight(1f),
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                ) {
+                  Column(modifier = Modifier.padding(8.dp)) {
+                    Text("Total Joined", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("${matchRegistrations.size}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                  }
+                }
+
+                Surface(
+                  modifier = Modifier.weight(1f),
+                  shape = RoundedCornerShape(10.dp),
+                  color = SuccessGreen.copy(alpha = 0.15f)
+                ) {
+                  Column(modifier = Modifier.padding(8.dp)) {
+                    Text("Status: Paid", style = MaterialTheme.typography.labelSmall, color = SuccessGreen)
+                    Text("$paidCount", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = SuccessGreen)
+                  }
+                }
+
+                Surface(
+                  modifier = Modifier.weight(1.2f),
+                  shape = RoundedCornerShape(10.dp),
+                  color = TrophyGold.copy(alpha = 0.15f)
+                ) {
+                  Column(modifier = Modifier.padding(8.dp)) {
+                    Text("Prize Distributed", style = MaterialTheme.typography.labelSmall, color = TrophyGold)
+                    Text("₹$totalPrizeDistributed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = TrophyGold)
+                  }
+                }
+              }
+
+              Spacer(modifier = Modifier.height(10.dp))
+
+              // Broadcast Room ID quick button for all joined players
+              if (matchRegistrations.isNotEmpty()) {
+                Surface(
+                  color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.fillMaxWidth()
+                ) {
+                  Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        "Broadcast to All Candidates",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                      )
+                      Text(
+                        "Send Room ID & Password to all ${matchRegistrations.size} registered players",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                      )
+                    }
+                    Button(
+                      onClick = { showBroadcastDialog = true },
+                      colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                      shape = RoundedCornerShape(8.dp),
+                      contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                      Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(13.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Broadcast", fontSize = 12.sp)
+                    }
+                  }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+              }
+
+              // Search bar
+              OutlinedTextField(
+                value = candidateSearchQuery,
+                onValueChange = { candidateSearchQuery = it },
+                placeholder = { Text("Search player name, Game UID, level, contact...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                  if (candidateSearchQuery.isNotBlank()) {
+                    IconButton(onClick = { candidateSearchQuery = "" }) {
+                      Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                    }
+                  }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("admin_candidate_search_input")
+              )
+
+              Spacer(modifier = Modifier.height(8.dp))
+
+              // Filter Chips
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                listOf(
+                  "All" to "All (${matchRegistrations.size})",
+                  "Paid" to "Paid ($paidCount)",
+                  "Prize Sent" to "Prize Sent ($prizeSentCount)",
+                  "Prize Pending" to "Prize Pending (${matchRegistrations.size - prizeSentCount})"
+                ).forEach { (key, label) ->
+                  FilterChip(
+                    selected = candidatePrizeFilter == key,
+                    onClick = { candidatePrizeFilter = key },
+                    label = { Text(label, fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = if (key == "Prize Sent") TrophyGold.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primaryContainer
+                    )
+                  )
+                }
+              }
+
+              Spacer(modifier = Modifier.height(10.dp))
+
+              val filteredCandidates = remember(matchRegistrations, candidateSearchQuery, candidatePrizeFilter) {
+                matchRegistrations.filter { reg ->
+                  val queryMatches = if (candidateSearchQuery.isBlank()) true else {
+                    reg.candidateName.contains(candidateSearchQuery, ignoreCase = true) ||
+                    reg.gameUid.contains(candidateSearchQuery, ignoreCase = true) ||
+                    reg.level.toString().contains(candidateSearchQuery, ignoreCase = true) ||
+                    reg.email.contains(candidateSearchQuery, ignoreCase = true) ||
+                    reg.phone.contains(candidateSearchQuery, ignoreCase = true) ||
+                    reg.phoneOrEmail.contains(candidateSearchQuery, ignoreCase = true)
+                  }
+                  val prizeMatches = when (candidatePrizeFilter) {
+                    "Prize Sent" -> reg.prizeSent
+                    "Prize Pending" -> !reg.prizeSent
+                    "Paid" -> reg.paymentStatus.equals("Paid", ignoreCase = true)
+                    else -> true
+                  }
+                  queryMatches && prizeMatches
+                }
+              }
+
+              if (filteredCandidates.isEmpty()) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                      imageVector = Icons.Default.PersonOff,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                      modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                      text = if (matchRegistrations.isEmpty()) "No players registered yet for this match." else "No players match the search criteria.",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                  }
+                }
+              } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  filteredCandidates.forEach { reg ->
+                    AdminCandidateCard(
+                      registration = reg,
+                      allAccounts = allAccounts,
+                      onTogglePayment = {
+                        val newStatus = if (reg.paymentStatus.equals("Paid", ignoreCase = true)) "Pending" else "Paid"
+                        viewModel.updateRegistrationPaymentStatus(reg.id, newStatus)
+                      },
+                      onSendRoomId = {
+                        candidateForRoomCredentials = reg
+                      },
+                      onSendPrize = {
+                        candidateForPrize = reg
+                      },
+                      onQuickSendPrize = { amount ->
+                        viewModel.sendCandidatePrizeMoney(
+                          registration = reg,
+                          amount = amount,
+                          positionOrNote = "Match Prize"
+                        )
+                      }
+                    )
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          // =================================================================
+          // REGULAR USER VIEW: REGISTERED PLAYERS LIST
+          // =================================================================
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+            modifier = Modifier.fillMaxWidth().testTag("participants_preview_card")
+          ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Icon(
+                    imageVector = Icons.Default.Groups,
+                    contentDescription = null,
+                    tint = NeonCyan,
+                    modifier = Modifier.size(18.dp)
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(
+                    text = "Registered Players (${matchRegistrations.size} / ${currentMatch.maxPlayers})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                  )
+                }
+                Surface(
+                  shape = RoundedCornerShape(6.dp),
+                  color = if (currentMatch.isJoined) SuccessGreen.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                  Text(
+                    text = if (currentMatch.isJoined) "YOU JOINED ✓" else "${currentMatch.maxPlayers - matchRegistrations.size} Slots Left",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (currentMatch.isJoined) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                   )
+                }
+              }
+
+              Spacer(modifier = Modifier.height(12.dp))
+
+              if (matchRegistrations.isEmpty()) {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                      imageVector = Icons.Default.SportsEsports,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                      modifier = Modifier.size(36.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                      text = "No players have registered yet.",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                      text = "Join now to grab Slot #1!",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.primary
+                    )
+                  }
+                }
+              } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  matchRegistrations.forEachIndexed { i, reg ->
+                    val isCurrentUser = reg.gameUid == userProfile.uid ||
+                      reg.candidateName.equals(userProfile.name, ignoreCase = true) ||
+                      (activeAccount != null && (reg.email.equals(activeAccount.email, ignoreCase = true) || reg.phone.equals(activeAccount.phone, ignoreCase = true)))
+
+                    Surface(
+                      color = if (isCurrentUser) SuccessGreen.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                      shape = RoundedCornerShape(10.dp),
+                      border = if (isCurrentUser) BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.4f)) else null,
+                      modifier = Modifier.fillMaxWidth()
+                    ) {
+                      Row(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                          Box(
+                            modifier = Modifier
+                              .size(34.dp)
+                              .clip(CircleShape)
+                              .background(if (isCurrentUser) SuccessGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                          ) {
+                            Icon(
+                              imageVector = Icons.Default.SportsEsports,
+                              contentDescription = null,
+                              tint = if (isCurrentUser) SuccessGreen else MaterialTheme.colorScheme.primary,
+                              modifier = Modifier.size(18.dp)
+                            )
+                          }
+                          Spacer(modifier = Modifier.width(10.dp))
+                          Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                              Text(
+                                text = reg.candidateName.ifBlank { "Player ${i + 1}" },
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                  fontWeight = if (isCurrentUser) FontWeight.Bold else FontWeight.SemiBold
+                                ),
+                                color = if (isCurrentUser) SuccessGreen else MaterialTheme.colorScheme.onSurface
+                              )
+                              if (reg.level > 0) {
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                  shape = RoundedCornerShape(4.dp),
+                                  color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                  Text(
+                                    text = "Lv. ${reg.level}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                  )
+                                }
+                              }
+                            }
+                            Text(
+                              text = "UID: ${reg.gameUid.ifBlank { "N/A" }}",
+                              style = MaterialTheme.typography.labelSmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                          }
+                        }
+
+                        Surface(
+                          shape = RoundedCornerShape(6.dp),
+                          color = if (isCurrentUser) SuccessGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                          Text(
+                            text = if (isCurrentUser) "YOU (Registered)" else "Slot #${i + 1}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isCurrentUser) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                          )
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -2035,6 +2417,44 @@ fun MatchDetailsScreen(
               .fillMaxWidth()
               .testTag("join_game_uid_input")
           )
+
+          OutlinedTextField(
+            value = gameLevelInput,
+            onValueChange = { gameLevelInput = it.filter { ch -> ch.isDigit() }.take(3) },
+            label = { Text("Game Level") },
+            placeholder = { Text("e.g. 55") },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Default.MilitaryTech,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+              )
+            },
+            supportingText = { Text("Your Free Fire player profile level") },
+            singleLine = true,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("join_game_level_input")
+          )
+
+          OutlinedTextField(
+            value = contactDetailInput,
+            onValueChange = { contactDetailInput = it },
+            label = { Text("Account Contact (Email / Phone)") },
+            placeholder = { Text("e.g. player@email.com or +91 9876543210") },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Default.Badge,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+              )
+            },
+            supportingText = { Text("Used by Admin to identify candidate & send rewards") },
+            singleLine = true,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("join_contact_input")
+          )
         }
       },
       confirmButton = {
@@ -2042,6 +2462,12 @@ fun MatchDetailsScreen(
           modifier = Modifier.fillMaxWidth(),
           horizontalAlignment = Alignment.CenterHorizontally
         ) {
+          val parsedLevel = gameLevelInput.toIntOrNull() ?: 50
+          val candidateEmail = activeAccount?.email?.ifBlank { null }
+            ?: (if (contactDetailInput.contains("@")) contactDetailInput.trim() else "")
+          val candidatePhone = activeAccount?.phone?.ifBlank { null }
+            ?: (if (contactDetailInput.any { it.isDigit() } && !contactDetailInput.contains("@")) contactDetailInput.trim() else "")
+
           if (currentMatch.entryFee > 0) {
             Button(
               onClick = {
@@ -2070,7 +2496,11 @@ fun MatchDetailsScreen(
                     inGameUid = trimmedUid,
                     entryFee = 0,
                     candidateName = trimmedName,
-                    paymentMethod = "UPI"
+                    phoneOrEmail = contactDetailInput.trim(),
+                    paymentMethod = "UPI",
+                    level = parsedLevel,
+                    email = candidateEmail,
+                    phone = candidatePhone
                   ) { success ->
                     if (success) {
                       showJoinDialog = false
@@ -2129,7 +2559,11 @@ fun MatchDetailsScreen(
                   inGameUid = trimmedUid,
                   entryFee = currentMatch.entryFee,
                   candidateName = trimmedName,
-                  paymentMethod = "Wallet"
+                  phoneOrEmail = contactDetailInput.trim(),
+                  paymentMethod = "Wallet",
+                  level = parsedLevel,
+                  email = candidateEmail,
+                  phone = candidatePhone
                 ) { success ->
                   if (success) {
                     showJoinDialog = false
@@ -2179,7 +2613,11 @@ fun MatchDetailsScreen(
                   inGameUid = trimmedUid,
                   entryFee = 0,
                   candidateName = trimmedName,
-                  paymentMethod = "Free"
+                  phoneOrEmail = contactDetailInput.trim(),
+                  paymentMethod = "Free",
+                  level = parsedLevel,
+                  email = candidateEmail,
+                  phone = candidatePhone
                 ) { success ->
                   if (success) {
                     showJoinDialog = false
@@ -2407,6 +2845,40 @@ fun MatchDetailsScreen(
         )
         viewModel.updateMatch(updatedMatch)
         Toast.makeText(context, "Level Requirement updated to $updatedLevelReq!", Toast.LENGTH_SHORT).show()
+      }
+    )
+  }
+
+  // Admin Send Candidate Prize Money Dialog
+  if (candidateForPrize != null) {
+    SendCandidatePrizeDialog(
+      candidate = candidateForPrize!!,
+      onDismiss = { candidateForPrize = null },
+      onSendPrize = { amount, positionOrNote ->
+        val candidateName = candidateForPrize!!.candidateName
+        viewModel.sendCandidatePrizeMoney(
+          registration = candidateForPrize!!,
+          amount = amount,
+          positionOrNote = positionOrNote
+        ) {
+          candidateForPrize = null
+          Toast.makeText(context, "₹$amount Prize Money sent to $candidateName successfully!", Toast.LENGTH_SHORT).show()
+        }
+      }
+    )
+  }
+
+  // Admin Send Room Credentials to Individual Candidate Dialog
+  if (candidateForRoomCredentials != null) {
+    SendRoomIdDialog(
+      match = currentMatch,
+      registeredCandidatesCount = 1,
+      onDismiss = { candidateForRoomCredentials = null },
+      onBroadcast = { roomId, password ->
+        viewModel.broadcastRoomCredentials(currentMatch.id, roomId, password) {
+          candidateForRoomCredentials = null
+          Toast.makeText(context, "Room credentials sent to candidate!", Toast.LENGTH_SHORT).show()
+        }
       }
     )
   }

@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Groups
@@ -136,6 +137,9 @@ import com.example.data.model.MatchItem
 import com.example.data.model.displayDate
 import com.example.data.model.TournamentHistory
 import com.example.data.model.CustomProfileApplication
+import com.example.data.model.CustomRoomChatMessage
+import com.example.data.model.isAcceptedByHost
+import com.example.ui.custom.ApplicationChatDialog
 import com.example.ui.theme.ElectricIndigo
 import com.example.ui.theme.ElectricIndigoLight
 import com.example.ui.theme.NeonCyan
@@ -210,6 +214,9 @@ fun UserScreen(
   var appToAccept by remember { mutableStateOf<CustomProfileApplication?>(null) }
   var appToDelete by remember { mutableStateOf<CustomProfileApplication?>(null) }
   var isRejectAction by remember { mutableStateOf(false) }
+  var appForChat by remember { mutableStateOf<CustomProfileApplication?>(null) }
+  var chatSenderRole by remember { mutableStateOf("Candidate") }
+  val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
 
   val isGuest = authStatus is AuthStatus.LoggedIn && (authStatus as AuthStatus.LoggedIn).isGuest
 
@@ -272,6 +279,30 @@ fun UserScreen(
           message = "Room ID: ${app.roomId} | Password: ${app.roomPassword}. Open Free Fire MAX to enter now!"
         )
       }
+
+      val roomName = app.profileName.ifBlank { "Custom Room" }
+
+      // 1. Host submitted match result first (candidate has not submitted yet)
+      if (app.isHostResultSubmitted && !app.isCandidateResultSubmitted) {
+        val resultKey = "cand_notif_host_result_${app.id}_${app.hostResultScreenshot.hashCode()}"
+        NotificationManagerHelper.showImmediateNotificationOnce(
+          context,
+          key = resultKey,
+          title = "Match Result Submitted by Host!",
+          message = "The host has submitted their match result for '$roomName'. Now it's your turn! Please upload your result screenshot to verify the winner and claim your payout."
+        )
+      }
+
+      // 2. Host submitted match report first (candidate has not submitted yet)
+      if (app.isReported && app.reportSubmittedBy.equals("Host", ignoreCase = true) && !app.isCandidateResultSubmitted) {
+        val reportKey = "cand_notif_host_report_${app.id}_${app.reportReason.hashCode()}_${app.reportDescription.hashCode()}"
+        NotificationManagerHelper.showImmediateNotificationOnce(
+          context,
+          key = reportKey,
+          title = "Match Report Submitted by Host!",
+          message = "The host has submitted a match report for '$roomName'. Now it's your turn! Please upload your match scoreboard screenshot to verify and resolve the match."
+        )
+      }
     }
   }
 
@@ -281,7 +312,8 @@ fun UserScreen(
     val activeUsername = activeAccount?.username?.trim()?.takeIf { it.isNotBlank() } ?: userProfile.name.trim()
 
     firestoreCustomProfiles.filter { profile ->
-      isAdmin ||
+      !profile.id.startsWith("demo_") && !profile.id.startsWith("sample_") && !profile.id.startsWith("fake_") && !profile.id.startsWith("room_") &&
+      (isAdmin ||
       (activeGameUid.isNotBlank() && (
           profile.uid.equals(activeGameUid, ignoreCase = true) ||
           profile.hostUid.equals(activeGameUid, ignoreCase = true) ||
@@ -289,13 +321,15 @@ fun UserScreen(
       )) ||
       (currentAuthUid.isNotBlank() && profile.hostUid.isNotBlank() && profile.hostUid == currentAuthUid) ||
       (activePhone.isNotBlank() && profile.hostPhone.filter { it.isDigit() }.isNotBlank() && profile.hostPhone.filter { it.isDigit() } == activePhone) ||
-      (activeUsername.isNotBlank() && (profile.hostActualName.equals(activeUsername, ignoreCase = true) || profile.name.equals(activeUsername, ignoreCase = true)))
+      (activeUsername.isNotBlank() && (profile.hostActualName.equals(activeUsername, ignoreCase = true) || profile.name.equals(activeUsername, ignoreCase = true))))
     }
   }
   val myHostedProfileIds = remember(myHostedProfiles) { myHostedProfiles.map { it.id }.toSet() }
 
   val customOnlyCandidates = remember(myCustomProfileApplications, allAdminApps, myHostedProfileIds, isAdmin, currentAuthUid, userProfile, activeAccount) {
-    val pool = (myCustomProfileApplications + allAdminApps).distinctBy { it.id }
+    val pool = (myCustomProfileApplications + allAdminApps)
+      .filter { !it.id.startsWith("demo_") && !it.profileId.startsWith("demo_") }
+      .distinctBy { it.id }
     if (isAdmin) {
       pool
     } else {
@@ -309,6 +343,36 @@ fun UserScreen(
   }
   val groupedCandidates = customOnlyCandidates.groupBy { it.profileId }
   
+  // Real-time mobile notification to Host when candidate submits result or report first
+  androidx.compose.runtime.LaunchedEffect(customOnlyCandidates) {
+    customOnlyCandidates.forEach { app ->
+      val roomName = app.profileName.ifBlank { "Custom Room" }
+      val candDisplayName = app.candidateName.ifBlank { "UID ${app.uid}" }
+
+      // 1. Candidate submitted match result first (host has not submitted yet)
+      if (app.isCandidateResultSubmitted && !app.isHostResultSubmitted) {
+        val resultKey = "host_notif_cand_result_${app.id}_${app.candidateResultScreenshot.hashCode()}"
+        NotificationManagerHelper.showImmediateNotificationOnce(
+          context,
+          key = resultKey,
+          title = "Match Result Submitted by Candidate!",
+          message = "Your candidate ($candDisplayName) has submitted the match result for '$roomName'. Now it's your turn! Please upload your result screenshot to verify the winner and claim your payout."
+        )
+      }
+
+      // 2. Candidate submitted match report first (host has not submitted yet)
+      if (app.isReported && app.reportSubmittedBy.equals("Candidate", ignoreCase = true) && !app.isHostResultSubmitted) {
+        val reportKey = "host_notif_cand_report_${app.id}_${app.reportReason.hashCode()}_${app.reportDescription.hashCode()}"
+        NotificationManagerHelper.showImmediateNotificationOnce(
+          context,
+          key = reportKey,
+          title = "Match Report Submitted by Candidate!",
+          message = "Your candidate ($candDisplayName) has submitted a match report for '$roomName'. Now it's your turn! Please upload your match scoreboard screenshot to verify and resolve the match."
+        )
+      }
+    }
+  }
+
   androidx.compose.runtime.LaunchedEffect(groupedCandidates.keys) {
       if (groupedCandidates.isEmpty()) {
           selectedCandidateRoomId = null
@@ -661,8 +725,8 @@ fun UserScreen(
               Spacer(modifier = Modifier.height(2.dp))
               Text(
                 text = "Available: ₹${userProfile.walletBalance}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                color = SuccessGreen
               )
             }
           }
@@ -753,9 +817,6 @@ fun UserScreen(
               val profile = firestoreCustomProfiles.find { it.id == app.profileId }
               val formattedPayout = formatPayout(app.payout.ifBlank { profile?.payout ?: "" })
               val roomName = app.profileName.ifBlank { profile?.name ?: "Custom Room" }
-              val hostName = app.hostActualName.ifBlank { profile?.hostActualName ?: profile?.name ?: "" }
-              val hostGameUid = app.hostGameUid.ifBlank { profile?.hostGameUid ?: profile?.uid ?: "" }
-              val hostContact = app.hostPhone.ifBlank { app.hostEmail.ifBlank { profile?.hostPhone ?: profile?.hostEmail ?: "" } }
 
               Card(
                 shape = RoundedCornerShape(14.dp),
@@ -803,6 +864,31 @@ fun UserScreen(
                       verticalAlignment = Alignment.CenterVertically,
                       horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                      if (app.isAcceptedByHost()) {
+                        Surface(
+                          shape = CircleShape,
+                          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                          modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                              chatSenderRole = "Candidate"
+                              appForChat = app
+                            }
+                            .testTag("candidate_chat_button_${app.id}")
+                        ) {
+                          Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                              imageVector = Icons.Default.Chat,
+                              contentDescription = "Chat with Host",
+                              tint = MaterialTheme.colorScheme.primary,
+                              modifier = Modifier.size(15.dp)
+                            )
+                          }
+                        }
+                      }
+
                       // Status badge
                       Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -848,66 +934,107 @@ fun UserScreen(
                     }
                   }
 
-                  Spacer(modifier = Modifier.height(6.dp))
+                  val activeCandDisplayName = app.candidateName.ifBlank { userProfile.name }
+                  val activeCandGameUid = app.uid.ifBlank { userProfile.uid }
 
-                  // 2. Host information line
-                  if (hostName.isNotBlank() || hostGameUid.isNotBlank() || hostContact.isNotBlank()) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                      if (hostName.isNotBlank()) {
-                        Text(
-                          text = "Host: $hostName",
-                          style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                          color = MaterialTheme.colorScheme.primary,
-                          maxLines = 1,
-                          overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                      }
-                      if (hostGameUid.isNotBlank()) {
-                        Text(
-                          text = "• UID: $hostGameUid",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                      }
-                      if (hostContact.isNotBlank()) {
-                        Text(
-                          text = "• Contact: $hostContact",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          maxLines = 1,
-                          overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                      }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                  }
+                  Spacer(modifier = Modifier.height(8.dp))
 
-                  // 3. User Game UID, Level, and Payout Amount
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                  // Candidate Identity Info (Candidate Name, Game UID, Account Identity)
+                  Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().testTag("active_cand_identity_${app.id}")
                   ) {
-                    Text(
-                      text = "UID: ${app.uid}",
-                      style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                      color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                      text = "Lv: ${app.level}",
-                      style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                      color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (formattedPayout.isNotBlank()) {
-                      Text(
-                        text = "Payout: $formattedPayout",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                      )
+                    Column(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                      verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.weight(1f)
+                        ) {
+                          Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = "Candidate Name",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                          )
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Text(
+                            text = activeCandDisplayName,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                          )
+                        }
+
+                        if (app.level.isNotBlank()) {
+                          Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = TrophyGold.copy(alpha = 0.18f)
+                          ) {
+                            Text(
+                              text = if (app.level.startsWith("LV", ignoreCase = true)) app.level else "LV ${app.level}",
+                              style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = TrophyGold,
+                                fontSize = 10.sp
+                              ),
+                              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                          }
+                        }
+                      }
+
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.clickable {
+                            copyToClipboard(context, "Game UID", activeCandGameUid)
+                          }
+                        ) {
+                          Icon(
+                            imageVector = Icons.Default.SportsEsports,
+                            contentDescription = "Game UID",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(14.dp)
+                          )
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Text(
+                            text = "Game UID: $activeCandGameUid",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                          )
+                          Spacer(modifier = Modifier.width(4.dp))
+                          Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy UID",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(11.dp)
+                          )
+                        }
+
+                        if (formattedPayout.isNotBlank()) {
+                          Text(
+                            text = "Payout: $formattedPayout",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SuccessGreen
+                          )
+                        }
+                      }
                     }
                   }
 
@@ -970,13 +1097,45 @@ fun UserScreen(
 
                       Spacer(modifier = Modifier.height(4.dp))
 
+                      if (app.scheduledDate.isNotBlank() || app.scheduledTime.isNotBlank()) {
+                        Surface(
+                          shape = RoundedCornerShape(6.dp),
+                          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                          modifier = Modifier.padding(bottom = 6.dp)
+                        ) {
+                          Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                          ) {
+                            Icon(Icons.Default.EventAvailable, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                            Text(
+                              text = "Rescheduled: ${app.scheduledDate} at ${app.scheduledTime}",
+                              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                              color = MaterialTheme.colorScheme.primary
+                            )
+                          }
+                        }
+                      }
+
                       Text(
                         text = when {
-                          !app.roomId.isNullOrBlank() -> "Room credentials released! Open Free Fire MAX on time to join."
-                          app.status == "Paid" -> "Payment received! Waiting for host to release room ID & password."
-                          app.status == "Accepted" -> "Host has accepted your application! Book & pay now to confirm your slot."
-                          app.status == "Rejected" -> "Your application was declined by the host."
-                          else -> "Your application for $roomName has been submitted! Waiting for host ${if (hostName.isNotBlank()) "($hostName) " else ""}to review and accept your registration."
+                          app.isCandidateResultSubmitted && app.isHostResultSubmitted ->
+                            "Both results submitted! Results are being verified for prize payout."
+                          app.isCandidateResultSubmitted ->
+                            "Result submitted! Host has been notified to submit their result proof."
+                          app.isReported && app.reportSubmittedBy.equals("Candidate", ignoreCase = true) ->
+                            "Match report submitted! Admin and host have been notified to review the match."
+                          !app.roomId.isNullOrBlank() ->
+                            "Room credentials released! Open Free Fire MAX on time to join."
+                          app.status == "Paid" ->
+                            "Payment received! Waiting for host to release room ID & password."
+                          app.status == "Accepted" ->
+                            if (app.scheduledDate.isNotBlank()) "Host accepted! Rescheduled for ${app.scheduledDate} at ${app.scheduledTime}. Book & pay to confirm." else "Host has accepted your application! Book & pay now to confirm your slot."
+                          app.status == "Rejected" ->
+                            "Your application was declined by the host."
+                          else ->
+                            "Your application for $roomName has been submitted! Waiting for host to review and accept your registration."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
@@ -1058,18 +1217,25 @@ fun UserScreen(
                               appForSubmit = app
                             },
                             modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                            colors = ButtonDefaults.buttonColors(
+                              containerColor = if (app.isCandidateResultSubmitted) SuccessGreen else NeonCyan
+                            ),
                             shape = RoundedCornerShape(8.dp)
                           ) {
-                            Text("Submit Result")
+                            Text(if (app.isCandidateResultSubmitted) "Result Submitted ✅" else "Submit Result")
                           }
                           Button(
-                            onClick = { appForReport = app },
+                            onClick = { 
+                              isSubmittingAsHost = false
+                              appForReport = app 
+                            },
                             modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = AlertRed),
+                            colors = ButtonDefaults.buttonColors(
+                              containerColor = if (app.isReported && app.reportSubmittedBy.equals("Candidate", ignoreCase = true)) MaterialTheme.colorScheme.surfaceVariant else AlertRed
+                            ),
                             shape = RoundedCornerShape(8.dp)
                           ) {
-                            Text("Report")
+                            Text(if (app.isReported && app.reportSubmittedBy.equals("Candidate", ignoreCase = true)) "Reported ⚠️" else "Report")
                           }
                         }
                       }
@@ -1597,52 +1763,171 @@ fun UserScreen(
                         }
                       }
                     } else {
-                      Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (app.status == "Rejected") MaterialTheme.colorScheme.error.copy(alpha = 0.2f) else SuccessGreen.copy(alpha = 0.2f)
+                      Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                       ) {
-                        Text(
-                          text = if (app.status == "Paid") (if (app.hostPaid) "PAID" else "CANDIDATE PAID") else app.status.uppercase(),
-                          style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (app.status == "Rejected") MaterialTheme.colorScheme.error else SuccessGreen
-                          ),
-                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
+                        if (app.isAcceptedByHost()) {
+                          Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                              .size(28.dp)
+                              .clip(CircleShape)
+                              .clickable {
+                                chatSenderRole = "Host"
+                                appForChat = app
+                              }
+                              .testTag("host_chat_button_${app.id}")
+                          ) {
+                            Box(contentAlignment = Alignment.Center) {
+                              Icon(
+                                imageVector = Icons.Default.Chat,
+                                contentDescription = "Chat with Candidate",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                              )
+                            }
+                          }
+                        }
+
+                        Surface(
+                          shape = RoundedCornerShape(6.dp),
+                          color = if (app.status == "Rejected") MaterialTheme.colorScheme.error.copy(alpha = 0.2f) else SuccessGreen.copy(alpha = 0.2f)
+                        ) {
+                          Text(
+                            text = if (app.status == "Paid") (if (app.hostPaid) "PAID" else "CANDIDATE PAID") else app.status.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                              fontWeight = FontWeight.Bold,
+                              color = if (app.status == "Rejected") MaterialTheme.colorScheme.error else SuccessGreen
+                            ),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                          )
+                        }
                       }
                     }
                   }
 
-                  Spacer(modifier = Modifier.height(8.dp))
-
-                  // 2. UID -- Payout --
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                  ) {
-                    Text(
-                      text = "UID - ${app.uid}",
-                      style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                      color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (formattedPayout.isNotBlank()) {
-                      Text(
-                        text = "Payout - $formattedPayout",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                      )
+                  val matchedCandAcc = remember(allAccounts, app) {
+                    allAccounts.find { acc ->
+                      (app.applicantUid.isNotBlank() && (acc.id.toString() == app.applicantUid || acc.gameUid == app.applicantUid)) ||
+                      (app.uid.isNotBlank() && acc.gameUid.equals(app.uid, ignoreCase = true)) ||
+                      (app.phone.isNotBlank() && acc.phone.filter { c -> c.isDigit() }.isNotBlank() && acc.phone.filter { c -> c.isDigit() } == app.phone.filter { c -> c.isDigit() }) ||
+                      (app.email.isNotBlank() && acc.email.equals(app.email, ignoreCase = true))
                     }
                   }
+                  val candDisplayName = app.candidateName.ifBlank {
+                    matchedCandAcc?.username?.ifBlank { matchedCandAcc.name } ?: "Candidate"
+                  }
+                  val candGameUid = app.uid.ifBlank { matchedCandAcc?.gameUid ?: "N/A" }
 
-                  Spacer(modifier = Modifier.height(4.dp))
+                  Spacer(modifier = Modifier.height(10.dp))
 
-                  // 3. LV --
-                  Text(
-                    text = "LV - ${app.level}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                  )
+                  // Candidate Identity Card: Candidate Name, Game UID, and Account Identity
+                  Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().testTag("candidate_details_card_${app.id}")
+                  ) {
+                    Column(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                      verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                      // 1. Candidate Name + Level Badge
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.weight(1f)
+                        ) {
+                          Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = "Candidate Name",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                          )
+                          Spacer(modifier = Modifier.width(8.dp))
+                          Text(
+                            text = candDisplayName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                          )
+                        }
+
+                        if (app.level.isNotBlank()) {
+                          Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = TrophyGold.copy(alpha = 0.18f)
+                          ) {
+                            Text(
+                              text = if (app.level.startsWith("LV", ignoreCase = true)) app.level else "LV ${app.level}",
+                              style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = TrophyGold,
+                                fontSize = 11.sp
+                              ),
+                              modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                          }
+                        }
+                      }
+
+                      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                      // 2. Candidate Game UID (with copy button)
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier
+                            .clickable {
+                              copyToClipboard(context, "Candidate Game UID", candGameUid)
+                            }
+                            .testTag("copy_candidate_game_uid_${app.id}")
+                        ) {
+                          Icon(
+                            imageVector = Icons.Default.SportsEsports,
+                            contentDescription = "Game UID",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(16.dp)
+                          )
+                          Spacer(modifier = Modifier.width(8.dp))
+                          Text(
+                            text = "Game UID: $candGameUid",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                          )
+                          Spacer(modifier = Modifier.width(6.dp))
+                          Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy Game UID",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                          )
+                        }
+
+                        if (formattedPayout.isNotBlank()) {
+                          Text(
+                            text = "Payout: $formattedPayout",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = SuccessGreen
+                          )
+                        }
+                      }
+                    }
+                  }
 
                   if (app.status == "Accepted" || app.status == "Paid") {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1659,6 +1944,16 @@ fun UserScreen(
                         ) {
                           Text(
                             text = when {
+                              !app.roomId.isNullOrBlank() && app.isCandidateResultSubmitted && !app.isHostResultSubmitted ->
+                                "Your candidate has submitted their match result! Now it's your turn: please submit your result screenshot to verify winner and claim payout."
+                              !app.roomId.isNullOrBlank() && app.isReported && app.reportSubmittedBy.equals("Candidate", ignoreCase = true) && !app.isHostResultSubmitted ->
+                                "Your candidate has submitted a match report! Now it's your turn: please submit your match result screenshot proof for review."
+                              !app.roomId.isNullOrBlank() && app.isHostResultSubmitted && app.isCandidateResultSubmitted ->
+                                "Both match results submitted! Awaiting admin verification and winner payout release."
+                              !app.roomId.isNullOrBlank() && app.isHostResultSubmitted ->
+                                "Your host result submitted! Waiting for candidate to submit their result."
+                              !app.roomId.isNullOrBlank() ->
+                                "Room credentials released! Waiting for match completion and result submission."
                               app.status == "Paid" && app.hostPaid -> 
                                 "Host payment completed! Send room details to candidate."
                               app.status == "Paid" && !app.hostPaid -> 
@@ -1714,16 +2009,23 @@ fun UserScreen(
                                   appForSubmit = app
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)
+                                colors = ButtonDefaults.buttonColors(
+                                  containerColor = if (app.isHostResultSubmitted) SuccessGreen else NeonCyan
+                                )
                               ) {
-                                Text("Submit")
+                                Text(if (app.isHostResultSubmitted) "Submitted ✅" else "Submit")
                               }
                               Button(
-                                onClick = { appForReport = app },
+                                onClick = { 
+                                  isSubmittingAsHost = true
+                                  appForReport = app 
+                                },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
+                                colors = ButtonDefaults.buttonColors(
+                                  containerColor = if (app.isReported && app.reportSubmittedBy.equals("Host", ignoreCase = true)) MaterialTheme.colorScheme.surfaceVariant else AlertRed
+                                )
                               ) {
-                                Text("Report")
+                                Text(if (app.isReported && app.reportSubmittedBy.equals("Host", ignoreCase = true)) "Reported ⚠️" else "Report")
                               }
                             }
                           }
@@ -1935,7 +2237,10 @@ fun UserScreen(
   }
 
   if (appForPayment != null) {
+      val feeAmount = formatPayout(appForPayment!!.payout)
       PaymentDialog(
+          amount = feeAmount.ifBlank { null },
+          isHostPayment = false,
           onDismiss = { appForPayment = null },
           onPayWithWallet = {
               viewModel.updateApplicationStatus(appForPayment!!.id, appForPayment!!.profileId, "Paid")
@@ -1949,7 +2254,10 @@ fun UserScreen(
   }
 
   if (appForHostPayment != null) {
+      val feeAmount = formatPayout(appForHostPayment!!.payout)
       PaymentDialog(
+          amount = feeAmount.ifBlank { null },
+          isHostPayment = true,
           onDismiss = { appForHostPayment = null },
           onPayWithWallet = {
               viewModel.updateHostPayment(appForHostPayment!!.id, true)
@@ -1966,14 +2274,24 @@ fun UserScreen(
       GenericSubmitDialog(
           application = appForSubmit,
           onDismiss = { appForSubmit = null },
-          onSubmit = { screenshotUri, winnerName, winnerUid ->
+          onSubmit = { screenshotUri, winnerName, winnerUid, isReporting, reasons, description, mediaUri ->
+              val role = if (isSubmittingAsHost) "Host" else "Candidate"
               viewModel.submitMatchResult(
                   applicationId = appForSubmit!!.id,
                   screenshotUri = screenshotUri,
                   winnerName = winnerName,
                   winnerUid = winnerUid,
-                  submittedBy = if (isSubmittingAsHost) "Host" else "Candidate"
+                  submittedBy = role
               )
+              if (isReporting) {
+                  viewModel.submitMatchReport(
+                      applicationId = appForSubmit!!.id,
+                      reasons = reasons,
+                      description = description,
+                      mediaUri = if (mediaUri.isNotBlank()) mediaUri else screenshotUri,
+                      submittedBy = role
+                  )
+              }
               appForSubmit = null
           }
       )
@@ -1984,7 +2302,14 @@ fun UserScreen(
           application = appForReport,
           onDismiss = { appForReport = null },
           onSubmit = { reasons, description, mediaUri ->
-              viewModel.submitMatchReport(appForReport!!.id, reasons, description, mediaUri)
+              val role = if (isSubmittingAsHost) "Host" else "Candidate"
+              viewModel.submitMatchReport(
+                  applicationId = appForReport!!.id,
+                  reasons = reasons,
+                  description = description,
+                  mediaUri = mediaUri,
+                  submittedBy = role
+              )
               appForReport = null
           }
       )
@@ -2000,15 +2325,39 @@ fun UserScreen(
       )
   }
 
+  if (appForChat != null) {
+      val targetChatApp = appForChat!!
+      ApplicationChatDialog(
+          application = targetChatApp,
+          currentUserRole = chatSenderRole,
+          messages = activeChatMessages,
+          onStartChat = { viewModel.startObservingApplicationChat(targetChatApp.id) },
+          onStopChat = { viewModel.stopObservingApplicationChat() },
+          onSendMessage = { text ->
+              viewModel.sendApplicationChatMessage(targetChatApp, chatSenderRole, text)
+          },
+          onDismiss = { appForChat = null }
+      )
+  }
+
   if (appToAccept != null) {
       val candidate = appToAccept!!
+      val roomProfile = firestoreCustomProfiles.find { it.id == candidate.profileId }
+      val effectivePayout = candidate.payout.ifBlank { roomProfile?.payout ?: "" }.toIntOrNull() ?: 0
+      val isSkillZoneOrFree = roomProfile?.category.equals("Skill Zone", ignoreCase = true) || effectivePayout <= 0
       AlertDialog(
           onDismissRequest = { appToAccept = null },
           title = {
               Text("Accept Request?", fontWeight = FontWeight.Bold)
           },
           text = {
-              Text("Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid})? Once accepted, they will be asked to make payment.")
+              Text(
+                  if (isSkillZoneOrFree) {
+                      "Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid})?"
+                  } else {
+                      "Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid})? Once accepted, they will be asked to make payment."
+                  }
+              )
           },
           confirmButton = {
               Button(
@@ -2475,8 +2824,15 @@ fun RoomCandidatesDialog(
   onSendCandidateCredentials: (String, String, String) -> Unit = { _, _, _ -> },
   onHostPay: (String) -> Unit = {},
   onSubmitResult: (appId: String, screenshotUri: String, winnerName: String, winnerUid: String) -> Unit = { _, _, _, _ -> },
-  onSubmitReport: (appId: String, reasons: String, description: String, mediaUri: String) -> Unit = { _, _, _, _ -> }
+  onSubmitReport: (appId: String, reasons: String, description: String, mediaUri: String) -> Unit = { _, _, _, _ -> },
+  onUpdateStatusWithSchedule: ((String, String, String, String?, String?) -> Unit)? = null,
+  allAccounts: List<com.example.data.model.UserAccount> = emptyList(),
+  chatMessages: List<CustomRoomChatMessage> = emptyList(),
+  onStartChat: (String) -> Unit = {},
+  onStopChat: () -> Unit = {},
+  onSendChatMessage: (CustomProfileApplication, String) -> Unit = { _, _ -> }
 ) {
+  val context = androidx.compose.ui.platform.LocalContext.current
   var appForSend by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.data.model.CustomProfileApplication?>(null) }
   var appForSubmit by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.data.model.CustomProfileApplication?>(null) }
   var appForReport by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.data.model.CustomProfileApplication?>(null) }
@@ -2484,6 +2840,7 @@ fun RoomCandidatesDialog(
   var candidateToAccept by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.data.model.CustomProfileApplication?>(null) }
   var candidateToDelete by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.data.model.CustomProfileApplication?>(null) }
   var isCandidateReject by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+  var candidateForChat by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.data.model.CustomProfileApplication?>(null) }
 
   androidx.compose.material3.ModalBottomSheet(
       onDismissRequest = onDismiss,
@@ -2501,7 +2858,7 @@ fun RoomCandidatesDialog(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
-              text = "Send Room ID and Password to the candidates.",
+              text = "Review verified candidate details and manage room entrance.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -2510,6 +2867,19 @@ fun RoomCandidatesDialog(
           androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
               itemsIndexed(applications, key = { _, app -> app.id }) { index, app ->
                   val formattedPayout = formatPayout(app.payout.ifBlank { profile.payout })
+                  val matchedCandAcc = remember(allAccounts, app) {
+                    allAccounts.find { acc ->
+                      (app.applicantUid.isNotBlank() && (acc.id.toString() == app.applicantUid || acc.gameUid == app.applicantUid)) ||
+                      (app.uid.isNotBlank() && acc.gameUid.equals(app.uid, ignoreCase = true)) ||
+                      (app.phone.isNotBlank() && acc.phone.filter { c -> c.isDigit() }.isNotBlank() && acc.phone.filter { c -> c.isDigit() } == app.phone.filter { c -> c.isDigit() }) ||
+                      (app.email.isNotBlank() && acc.email.equals(app.email, ignoreCase = true))
+                    }
+                  }
+                  val candDisplayName = app.candidateName.ifBlank {
+                    matchedCandAcc?.username?.ifBlank { matchedCandAcc.name } ?: "Candidate"
+                  }
+                  val candGameUid = app.uid.ifBlank { matchedCandAcc?.gameUid ?: "N/A" }
+
                   Column(
                       modifier = Modifier
                           .fillMaxWidth()
@@ -2520,14 +2890,65 @@ fun RoomCandidatesDialog(
                           horizontalArrangement = Arrangement.SpaceBetween,
                           verticalAlignment = Alignment.CenterVertically
                       ) {
-                          // Left Side
-                          Row(modifier = Modifier.weight(1f)) {
-                              Text(text = "${index + 1}.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, modifier = Modifier.width(24.dp))
-                              Column {
-                                  Text(text = "UID - ${app.uid}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                  Text(text = "LV - ${app.level}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          // Left Side: Candidate identity details
+                          Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.Top) {
+                              Text(text = "${index + 1}.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, modifier = Modifier.width(22.dp))
+                              Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                  // Candidate Name + Level Badge
+                                  Row(
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                  ) {
+                                      Text(
+                                          text = candDisplayName,
+                                          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                          color = MaterialTheme.colorScheme.onSurface
+                                      )
+                                      if (app.level.isNotBlank()) {
+                                          Surface(
+                                              shape = RoundedCornerShape(4.dp),
+                                              color = TrophyGold.copy(alpha = 0.18f)
+                                          ) {
+                                              Text(
+                                                  text = if (app.level.startsWith("LV", ignoreCase = true)) app.level else "LV ${app.level}",
+                                                  style = MaterialTheme.typography.labelSmall.copy(
+                                                      fontWeight = FontWeight.Bold,
+                                                      fontSize = 10.sp,
+                                                      color = TrophyGold
+                                                  ),
+                                                  modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                              )
+                                          }
+                                      }
+                                  }
+
+                                  // Candidate Game UID with copy
+                                  Row(
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      modifier = Modifier.clickable {
+                                          copyToClipboard(context, "Candidate Game UID", candGameUid)
+                                      }
+                                  ) {
+                                      Text(
+                                          text = "Game UID: $candGameUid",
+                                          style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                          color = MaterialTheme.colorScheme.onSurface
+                                      )
+                                      Spacer(modifier = Modifier.width(4.dp))
+                                      Icon(
+                                          imageVector = Icons.Default.ContentCopy,
+                                          contentDescription = "Copy UID",
+                                          tint = MaterialTheme.colorScheme.primary,
+                                          modifier = Modifier.size(11.dp)
+                                      )
+                                  }
+
                                   if (formattedPayout.isNotBlank()) {
-                                      Text(text = "Payout - $formattedPayout", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                      Text(
+                                          text = "Payout: $formattedPayout",
+                                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                          color = SuccessGreen
+                                      )
                                   }
                               }
                           }
@@ -2556,17 +2977,65 @@ fun RoomCandidatesDialog(
                                   }
                               }
                           } else {
-                              Surface(
-                                  shape = RoundedCornerShape(6.dp),
-                                  color = if (app.status == "Rejected") MaterialTheme.colorScheme.error.copy(alpha = 0.2f) else SuccessGreen.copy(alpha = 0.2f)
+                              Row(
+                                  verticalAlignment = Alignment.CenterVertically,
+                                  horizontalArrangement = Arrangement.spacedBy(6.dp)
                               ) {
+                                  if (app.isAcceptedByHost()) {
+                                      Surface(
+                                          shape = CircleShape,
+                                          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                          modifier = Modifier
+                                              .size(28.dp)
+                                              .clip(CircleShape)
+                                              .clickable { candidateForChat = app }
+                                              .testTag("dialog_host_chat_button_${app.id}")
+                                      ) {
+                                          Box(contentAlignment = Alignment.Center) {
+                                              Icon(
+                                                  imageVector = Icons.Default.Chat,
+                                                  contentDescription = "Chat with Candidate",
+                                                  tint = MaterialTheme.colorScheme.primary,
+                                                  modifier = Modifier.size(15.dp)
+                                              )
+                                          }
+                                      }
+                                  }
+
+                                  Surface(
+                                      shape = RoundedCornerShape(6.dp),
+                                      color = if (app.status == "Rejected") MaterialTheme.colorScheme.error.copy(alpha = 0.2f) else SuccessGreen.copy(alpha = 0.2f)
+                                  ) {
+                                      Text(
+                                          text = if (app.status == "Paid") (if (app.hostPaid) "PAID" else "CANDIDATE PAID") else app.status.uppercase(),
+                                          style = MaterialTheme.typography.labelSmall.copy(
+                                              fontWeight = FontWeight.Bold,
+                                              color = if (app.status == "Rejected") MaterialTheme.colorScheme.error else SuccessGreen
+                                          ),
+                                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                      )
+                                  }
+                              }
+                          }
+                      }
+
+                      if (app.scheduledDate.isNotBlank() || app.scheduledTime.isNotBlank()) {
+                          Surface(
+                              shape = RoundedCornerShape(6.dp),
+                              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                              modifier = Modifier.padding(top = 4.dp)
+                          ) {
+                              Row(
+                                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                  verticalAlignment = Alignment.CenterVertically
+                              ) {
+                                  Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
+                                  Spacer(modifier = Modifier.width(4.dp))
                                   Text(
-                                      text = if (app.status == "Paid") (if (app.hostPaid) "PAID" else "CANDIDATE PAID") else app.status.uppercase(),
-                                      style = MaterialTheme.typography.labelSmall.copy(
-                                          fontWeight = FontWeight.Bold,
-                                          color = if (app.status == "Rejected") MaterialTheme.colorScheme.error else SuccessGreen
-                                      ),
-                                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                      text = "Rescheduled: ${app.scheduledDate} at ${app.scheduledTime}",
+                                      style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                      color = MaterialTheme.colorScheme.primary
                                   )
                               }
                           }
@@ -2587,14 +3056,23 @@ fun RoomCandidatesDialog(
                                   ) {
                                       Text(
                                           text = when {
+                                              !app.roomId.isNullOrBlank() && app.isCandidateResultSubmitted && !app.isHostResultSubmitted ->
+                                                  "Your candidate has submitted their match result! Now it's your turn: please submit your result screenshot to verify winner and claim payout."
+                                              !app.roomId.isNullOrBlank() && app.isReported && app.reportSubmittedBy.equals("Candidate", ignoreCase = true) && !app.isHostResultSubmitted ->
+                                                  "Your candidate has submitted a match report! Now it's your turn: please submit your match result screenshot proof for review."
+                                              !app.roomId.isNullOrBlank() && app.isHostResultSubmitted && app.isCandidateResultSubmitted ->
+                                                  "Both match results submitted! Awaiting admin verification and winner payout release."
+                                              !app.roomId.isNullOrBlank() && app.isHostResultSubmitted ->
+                                                  "Your host result submitted! Waiting for candidate to submit their result."
+                                              !app.roomId.isNullOrBlank() ->
+                                                  "Room credentials released! Waiting for match completion and result submission."
                                               app.status == "Paid" && app.hostPaid -> 
                                                   "Host payment completed! Send room details to candidate."
                                               app.status == "Paid" && !app.hostPaid -> 
-                                                  if (formattedPayout.isNotBlank()) "Candidate paid! Now it is time to make your payment of $formattedPayout." else "Candidate paid! Now it is time to make your payment."
+                                                  if (formattedPayout.isNotBlank()) "Candidate paid! Now it is time to make your payment of ." else "Candidate paid! Now it is time to make your payment."
                                               else -> 
-                                                  if (formattedPayout.isNotBlank()) "Candidate accepted! Waiting for candidate to make payment of $formattedPayout." else "Candidate accepted! Waiting for candidate to make payment."
+                                                  if (formattedPayout.isNotBlank()) "Candidate accepted! Waiting for candidate to make payment of ." else "Candidate accepted! Waiting for candidate to make payment."
                                           },
-                                          style = MaterialTheme.typography.bodySmall,
                                           color = MaterialTheme.colorScheme.onPrimaryContainer,
                                           modifier = Modifier.weight(1f).padding(end = 8.dp)
                                       )
@@ -2633,24 +3111,31 @@ fun RoomCandidatesDialog(
                                                   colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
                                               ) {
                                                   Text("Send", style = MaterialTheme.typography.labelSmall)
-                                              }
-                                              Button(
-                                                  onClick = { appForSubmit = app },
-                                                  modifier = Modifier.weight(1f),
-                                                  colors = ButtonDefaults.buttonColors(containerColor = NeonCyan)
-                                              ) {
-                                                  Text("Submit", style = MaterialTheme.typography.labelSmall)
-                                              }
-                                              Button(
-                                                  onClick = { appForReport = app },
-                                                  modifier = Modifier.weight(1f),
-                                                  colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                                              ) {
-                                                  Text("Report", style = MaterialTheme.typography.labelSmall)
-                                              }
-                                          }
-                                      }
-                                  }
+                                               }
+                                               Button(
+                                                   onClick = { 
+                                                       appForSubmit = app 
+                                                   },
+                                                   modifier = Modifier.weight(1f),
+                                                   colors = ButtonDefaults.buttonColors(
+                                                       containerColor = if (app.isHostResultSubmitted) SuccessGreen else NeonCyan
+                                                   )
+                                               ) {
+                                                   Text(if (app.isHostResultSubmitted) "Submitted ✅" else "Submit", style = MaterialTheme.typography.labelSmall)
+                                               }
+                                               Button(
+                                                   onClick = { 
+                                                       appForReport = app 
+                                                   },
+                                                   modifier = Modifier.weight(1f),
+                                                   colors = ButtonDefaults.buttonColors(
+                                                       containerColor = if (app.isReported && app.reportSubmittedBy.equals("Host", ignoreCase = true)) MaterialTheme.colorScheme.surfaceVariant else AlertRed
+                                                   )
+                                               ) {
+                                                   Text(if (app.isReported && app.reportSubmittedBy.equals("Host", ignoreCase = true)) "Reported ⚠️" else "Report", style = MaterialTheme.typography.labelSmall)
+                                               }
+                                           }
+                                       }
                               }
                           }
                       }
@@ -2676,8 +3161,16 @@ fun RoomCandidatesDialog(
       GenericSubmitDialog(
           application = appForSubmit,
           onDismiss = { appForSubmit = null },
-          onSubmit = { screenshotUri, winnerName, winnerUid ->
+          onSubmit = { screenshotUri, winnerName, winnerUid, isReporting, reasons, description, mediaUri ->
               onSubmitResult(appForSubmit!!.id, screenshotUri, winnerName, winnerUid)
+              if (isReporting) {
+                  onSubmitReport(
+                      appForSubmit!!.id,
+                      reasons,
+                      description,
+                      if (mediaUri.isNotBlank()) mediaUri else screenshotUri
+                  )
+              }
               appForSubmit = null
           }
       )
@@ -2695,7 +3188,10 @@ fun RoomCandidatesDialog(
   }
 
   if (appForHostPayment != null) {
+      val feeAmount = formatPayout(appForHostPayment!!.payout)
       PaymentDialog(
+          amount = feeAmount.ifBlank { null },
+          isHostPayment = true,
           onDismiss = { appForHostPayment = null },
           onPayWithWallet = {
               onHostPay(appForHostPayment!!.id)
@@ -2710,18 +3206,30 @@ fun RoomCandidatesDialog(
 
   if (candidateToAccept != null) {
       val candidate = candidateToAccept!!
+      val effectivePayout = candidate.payout.ifBlank { profile.payout }.toIntOrNull() ?: 0
+      val isSkillZoneOrFree = profile.category.equals("Skill Zone", ignoreCase = true) || effectivePayout <= 0
       AlertDialog(
           onDismissRequest = { candidateToAccept = null },
           title = {
               Text("Accept Request?", fontWeight = FontWeight.Bold)
           },
           text = {
-              Text("Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid})? Once accepted, they will be asked to make payment.")
+              Text(
+                  if (isSkillZoneOrFree) {
+                      "Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid})?"
+                  } else {
+                      "Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid})? Once accepted, they will be asked to make payment."
+                  }
+              )
           },
           confirmButton = {
               Button(
                   onClick = {
-                      onUpdateStatus(candidate.id, candidate.profileId, "Accepted")
+                      if (onUpdateStatusWithSchedule != null) {
+                          onUpdateStatusWithSchedule(candidate.id, candidate.profileId, "Accepted", null, null)
+                      } else {
+                          onUpdateStatus(candidate.id, candidate.profileId, "Accepted")
+                      }
                       candidateToAccept = null
                   },
                   colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
@@ -2770,22 +3278,69 @@ fun RoomCandidatesDialog(
           }
       )
   }
+
+  if (candidateForChat != null) {
+      val targetChatApp = candidateForChat!!
+      ApplicationChatDialog(
+          application = targetChatApp,
+          currentUserRole = "Host",
+          messages = chatMessages,
+          onStartChat = { onStartChat(targetChatApp.id) },
+          onStopChat = { onStopChat() },
+          onSendMessage = { text -> onSendChatMessage(targetChatApp, text) },
+          onDismiss = { candidateForChat = null }
+      )
+  }
+}
 }
 
 @Composable
 fun GenericSubmitDialog(
     application: CustomProfileApplication? = null,
     onDismiss: () -> Unit,
-    onSubmit: (screenshotUri: String, winnerName: String, winnerUid: String) -> Unit = { _, _, _ -> }
+    onSubmit: (
+        screenshotUri: String,
+        winnerName: String,
+        winnerUid: String,
+        isReporting: Boolean,
+        reportReasons: String,
+        reportDescription: String,
+        reportMediaUri: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     var photoUri by remember { mutableStateOf<Uri?>(null) }
     var winnerName by remember { mutableStateOf(application?.candidateName ?: "") }
     var winnerUid by remember { mutableStateOf(application?.uid ?: "") }
 
+    // Report section state
+    var isReporting by remember { mutableStateOf(false) }
+    val selectedReasons = remember { mutableStateListOf<String>() }
+    var reportDescription by remember { mutableStateOf("") }
+    var reportMediaUri by remember { mutableStateOf<Uri?>(null) }
+    var isVideoEvidence by remember { mutableStateOf(false) }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> photoUri = uri }
+
+    val reportPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            reportMediaUri = uri
+            isVideoEvidence = false
+        }
+    }
+
+    val reportVideoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            reportMediaUri = uri
+            isVideoEvidence = true
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2900,19 +3455,71 @@ fun GenericSubmitDialog(
                         shape = RoundedCornerShape(10.dp)
                     )
 
-                    OutlinedTextField(
-                        value = winnerUid,
-                        onValueChange = { winnerUid = it },
-                        label = { Text("Winner UID") },
-                        placeholder = { Text("Enter winner game UID") },
-                        leadingIcon = {
-                            Icon(Icons.Default.SportsEsports, contentDescription = null)
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
+                    // UID Column with small checkbox next to it asking "Are you report?"
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = winnerUid,
+                            onValueChange = { winnerUid = it },
+                            label = { Text("Winner UID") },
+                            placeholder = { Text("Enter UID") },
+                            leadingIcon = {
+                                Icon(Icons.Default.SportsEsports, contentDescription = null)
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+
+                        // Small check box next to UID column asking "Are you report?"
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isReporting) AlertRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, if (isReporting) AlertRed.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { isReporting = !isReporting }
+                                .testTag("checkbox_are_you_reporting")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isReporting,
+                                    onCheckedChange = { isReporting = it },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = AlertRed,
+                                        uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Column {
+                                    Text(
+                                        text = "Are you",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = if (isReporting) AlertRed else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "report?",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = if (isReporting) AlertRed else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     if (application != null && (winnerName != application.candidateName || winnerUid != application.uid)) {
                         TextButton(
@@ -2926,21 +3533,239 @@ fun GenericSubmitDialog(
                         }
                     }
                 }
+
+                // If check the box, show Report Form to fill under submit match result form
+                if (isReporting) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                color = AlertRed.copy(alpha = 0.06f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .border(
+                                1.dp,
+                                AlertRed.copy(alpha = 0.35f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = AlertRed,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Report Form Details",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AlertRed
+                            )
+                        }
+
+                        Text(
+                            text = "Select Violation Reason(s):",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        val violationOptions = listOf(
+                            "Abnormal headshot / Aimbot",
+                            "Shot through barriers / Wallhack",
+                            "Walked through barriers / Speed hack",
+                            "Fake Match Result Screenshot",
+                            "Toxic Behavior / Abuse",
+                            "Quit Match / No Show / Disconnected",
+                            "Custom Room Rules Violation"
+                        )
+
+                        violationOptions.forEach { option ->
+                            val isChecked = selectedReasons.contains(option)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        if (isChecked) selectedReasons.remove(option)
+                                        else selectedReasons.add(option)
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        if (checked) selectedReasons.add(option)
+                                        else selectedReasons.remove(option)
+                                    },
+                                    colors = CheckboxDefaults.colors(checkedColor = AlertRed),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        Text(
+                            text = "Issue Description:",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedTextField(
+                            value = reportDescription,
+                            onValueChange = { reportDescription = it },
+                            placeholder = { Text("Explain what happened in detail...") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                            maxLines = 5,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+
+                        Text(
+                            text = "Additional Evidence Photo / Video (Optional):",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        if (reportMediaUri != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(110.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                if (isVideoEvidence) {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Videocam,
+                                            contentDescription = null,
+                                            tint = AlertRed,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "Video Evidence Attached",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+                                        )
+                                    }
+                                } else {
+                                    AsyncImage(
+                                        model = reportMediaUri,
+                                        contentDescription = "Evidence Photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        reportMediaUri = null
+                                        isVideoEvidence = false
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                        .size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    reportPhotoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (reportMediaUri != null && !isVideoEvidence) "Change Photo" else "Upload Photo",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    reportVideoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (reportMediaUri != null && isVideoEvidence) "Change Video" else "Upload Video",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    Toast.makeText(
-                        context,
-                        "Match result submitted for $winnerName (UID: $winnerUid)!",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    onSubmit(photoUri?.toString() ?: "", winnerName, winnerUid)
+                    val finalReasons = if (selectedReasons.isNotEmpty()) {
+                        selectedReasons.joinToString(", ")
+                    } else "Rule violation / match issue reported"
+
+                    val msg = if (isReporting) {
+                        "Match result & issue report submitted for review!"
+                    } else {
+                        "Match result submitted for $winnerName (UID: $winnerUid)!"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+                    onSubmit(
+                        photoUri?.toString() ?: "",
+                        winnerName,
+                        winnerUid,
+                        isReporting,
+                        finalReasons,
+                        reportDescription,
+                        reportMediaUri?.toString() ?: ""
+                    )
                 },
-                enabled = winnerName.isNotBlank() && winnerUid.isNotBlank()
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isReporting) AlertRed else MaterialTheme.colorScheme.primary
+                ),
+                enabled = winnerName.isNotBlank() && winnerUid.isNotBlank() && (!isReporting || selectedReasons.isNotEmpty() || reportDescription.isNotBlank())
             ) {
-                Text("Submit")
+                Text(if (isReporting) "Submit Result & Report" else "Submit")
             }
         },
         dismissButton = {
@@ -3228,14 +4053,11 @@ fun HostSendCredentialsDialog(onDismiss: () -> Unit, onSend: (String, String) ->
     var roomPassword by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = safeDismiss,
-        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text("Send Room Details") },
         text = { 
-            Column(modifier = Modifier.imePadding()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Enter Room ID and Password for this candidate.", style = MaterialTheme.typography.bodySmall)
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(value = roomId, onValueChange = { roomId = it }, label = { Text("Room ID") }, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(value = roomPassword, onValueChange = { roomPassword = it }, label = { Text("Password") }, modifier = Modifier.fillMaxWidth())
             }
         },
@@ -3711,7 +4533,7 @@ fun UserWithdrawFundsDialog(
   var amountText by remember { mutableStateOf("") }
   var upiId by remember { mutableStateOf("") }
   var errorMessage by remember { mutableStateOf<String?>(null) }
-  val quickWithdraws = listOf(50, 100, 200)
+  val quickWithdraws = listOf(100, 200, 500)
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -3806,7 +4628,7 @@ fun UserWithdrawFundsDialog(
             errorMessage = null
           },
           label = { Text("Withdrawal Amount (₹)") },
-          placeholder = { Text("Min ₹10") },
+          placeholder = { Text("Min ₹100") },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
           shape = RoundedCornerShape(12.dp),
@@ -3835,7 +4657,7 @@ fun UserWithdrawFundsDialog(
         }
 
         Text(
-          text = "• Withdrawals are processed instantly to your specified UPI ID.\n• Minimum withdrawal amount is ₹10.",
+          text = "• Withdrawals are processed instantly to your specified UPI ID.\n• Minimum withdrawal amount is ₹100.",
           style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -3847,6 +4669,10 @@ fun UserWithdrawFundsDialog(
           val amountInt = amountText.toIntOrNull()
           if (amountInt == null || amountInt <= 0) {
             errorMessage = "Please enter a valid amount"
+            return@Button
+          }
+          if (amountInt < 100) {
+            errorMessage = "Minimum withdrawal is ₹100"
             return@Button
           }
           if (amountInt > currentBalance) {
@@ -3898,13 +4724,13 @@ fun UserTransactionHistoryDialog(
 
         Surface(
           shape = RoundedCornerShape(8.dp),
-          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+          color = SuccessGreen.copy(alpha = 0.15f)
         ) {
           Text(
             text = "₹$balance",
             style = MaterialTheme.typography.labelMedium.copy(
               fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.primary
+              color = SuccessGreen
             ),
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
           )

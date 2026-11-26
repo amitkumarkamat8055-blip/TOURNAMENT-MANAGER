@@ -39,6 +39,7 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.data.model.CustomProfile
 import com.example.data.model.CustomProfileApplication
+import com.example.data.model.displayDay
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TrophyGold
@@ -82,12 +83,14 @@ fun AdminCandidatesInspectionDialog(
     onDelete: (appId: String) -> Unit,
     onSendCredentials: (appId: String, roomId: String, roomPass: String) -> Unit,
     onUpdateHostPayment: ((appId: String, paid: Boolean) -> Unit)? = null,
-    onUpdateCandidatePayment: ((appId: String, profileId: String, status: String) -> Unit)? = null
+    onUpdateCandidatePayment: ((appId: String, profileId: String, status: String) -> Unit)? = null,
+    onUpdateStatusWithSchedule: ((appId: String, profileId: String, status: String, scheduledDate: String?, scheduledTime: String?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     var appForSendCredentials by remember { mutableStateOf<CustomProfileApplication?>(null) }
+    var candidateToAccept by remember { mutableStateOf<CustomProfileApplication?>(null) }
     var candidateToDelete by remember { mutableStateOf<CustomProfileApplication?>(null) }
     var candidateToReject by remember { mutableStateOf<CustomProfileApplication?>(null) }
     var selectedFilterIndex by remember { mutableIntStateOf(0) } // 0 = All Candidates, 1 = Accepted
@@ -769,6 +772,27 @@ fun AdminCandidatesInspectionDialog(
                                     }
                                 }
 
+                                if (app.scheduledDate.isNotBlank() || app.scheduledTime.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Rescheduled: ${app.scheduledDate} at ${app.scheduledTime}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 // Payment Controls Bar (Host & Candidate Payment)
@@ -842,8 +866,7 @@ fun AdminCandidatesInspectionDialog(
                                     if (app.status == "Pending") {
                                         OutlinedButton(
                                             onClick = {
-                                                onUpdateStatus(app.id, profile.id, "Accepted")
-                                                Toast.makeText(context, "Candidate ${app.candidateName} accepted!", Toast.LENGTH_SHORT).show()
+                                                candidateToAccept = app
                                             },
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.weight(1f),
@@ -948,6 +971,35 @@ fun AdminCandidatesInspectionDialog(
                 TextButton(onClick = { appForSendCredentials = null }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    // Accept Candidate Confirmation Dialog
+    if (candidateToAccept != null) {
+        val candidate = candidateToAccept!!
+        AlertDialog(
+            onDismissRequest = { candidateToAccept = null },
+            title = { Text("Accept Candidate?", fontWeight = FontWeight.Bold) },
+            text = { Text("Are you sure you want to accept player ${candidate.candidateName} (UID: ${candidate.uid}) for ${profile.displayDay} at ${profile.time}?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (onUpdateStatusWithSchedule != null) {
+                            onUpdateStatusWithSchedule(candidate.id, profile.id, "Accepted", null, null)
+                        } else {
+                            onUpdateStatus(candidate.id, profile.id, "Accepted")
+                        }
+                        candidateToAccept = null
+                        Toast.makeText(context, "Candidate ${candidate.candidateName} accepted!", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
+                ) {
+                    Text("Accept", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { candidateToAccept = null }) { Text("Cancel") }
             }
         )
     }
@@ -1110,21 +1162,30 @@ fun AdminResultsAndReportsDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val subtitleParts = listOfNotNull(
+                            profile.game.takeIf { it.isNotBlank() },
+                            profile.type.takeIf { it.isNotBlank() },
+                            profile.mode.takeIf { it.isNotBlank() }?.let { "Mode: $it" },
+                            profile.category.takeIf { it.equals("Skill Zone", ignoreCase = true) }
+                        )
                         Text(
-                            text = "${profile.game} • ${profile.type} • Mode: ${profile.mode}",
+                            text = subtitleParts.joinToString(" • "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
+                    val singleEntry = profile.payout.toIntOrNull() ?: 45
+                    val totalPrizePayout = (profile.prizePool.toIntOrNull()?.takeIf { it > singleEntry }) ?: (singleEntry * 2)
+
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "Prize Payout",
+                            text = "Prize Payout (₹$singleEntry + ₹$singleEntry)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "₹${profile.payout}",
+                            text = "₹$totalPrizePayout",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                             color = SuccessGreen
                         )
@@ -1213,7 +1274,8 @@ fun AdminResultsAndReportsDialog(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         itemsIndexed(hostResultApps, key = { _, item -> "host_res_${item.id}" }) { index, app ->
-                            val payoutAmount = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 50
+                            val singleEntry = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 45
+                            val payoutAmount = (profile.prizePool.toIntOrNull()?.takeIf { it > singleEntry }) ?: (singleEntry * 2)
                             val winnerName = app.hostWinnerName.ifBlank { app.winnerName }.ifBlank { app.candidateName }
                             val winnerUid = app.hostWinnerUid.ifBlank { app.winnerUid }.ifBlank { app.uid }
                             val resultPhoto = app.hostResultScreenshot.ifBlank { app.resultScreenshot }
@@ -1559,7 +1621,7 @@ fun AdminResultsAndReportsDialog(
                                             Button(
                                                 onClick = {
                                                     defaultRefundUid = app.uid
-                                                    defaultRefundAmount = payoutAmount.toString()
+                                                    defaultRefundAmount = singleEntry.toString()
                                                     defaultRefundReason = "Host Result Dispute / Refund"
                                                     selectedAppForRefund = app
                                                 },
@@ -1569,7 +1631,7 @@ fun AdminResultsAndReportsDialog(
                                             ) {
                                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Refund Entry Fee (₹$payoutAmount)", fontWeight = FontWeight.Bold)
+                                                Text("Refund Entry Fee (₹$singleEntry)", fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
@@ -1620,7 +1682,8 @@ fun AdminResultsAndReportsDialog(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         itemsIndexed(candidateResultApps, key = { _, item -> "cand_res_${item.id}" }) { index, app ->
-                            val payoutAmount = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 50
+                            val singleEntry = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 45
+                            val payoutAmount = (profile.prizePool.toIntOrNull()?.takeIf { it > singleEntry }) ?: (singleEntry * 2)
                             val winnerName = app.candidateWinnerName.ifBlank { app.winnerName }.ifBlank { app.candidateName }
                             val winnerUid = app.candidateWinnerUid.ifBlank { app.winnerUid }.ifBlank { app.uid }
                             val resultPhoto = app.candidateResultScreenshot.ifBlank { app.resultScreenshot }
@@ -2006,8 +2069,8 @@ fun AdminResultsAndReportsDialog(
                                             Button(
                                                 onClick = {
                                                     defaultRefundUid = app.uid
-                                                    defaultRefundAmount = payoutAmount.toString()
-                                                    defaultRefundReason = if (app.isReported) "Candidate Dispute Approved - Full Refund" else "Match Entry Fee Refund"
+                                                    defaultRefundAmount = singleEntry.toString()
+                                                    defaultRefundReason = if (app.isReported) "Candidate Dispute Approved - Entry Fee Refund" else "Match Entry Fee Refund"
                                                     selectedAppForRefund = app
                                                 },
                                                 modifier = Modifier.fillMaxWidth(),
@@ -2016,7 +2079,7 @@ fun AdminResultsAndReportsDialog(
                                             ) {
                                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Refund Entry Fee (₹$payoutAmount)", fontWeight = FontWeight.Bold)
+                                                Text("Refund Entry Fee (₹$singleEntry)", fontWeight = FontWeight.Bold)
                                             }
 
                                             if (app.isReported) {
@@ -2090,7 +2153,8 @@ fun AdminResultsAndReportsDialog(
     // Payout Confirmation Dialog
     if (selectedAppForPayout != null) {
         val app = selectedAppForPayout!!
-        val defaultAmount = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 50
+        val singleEntry = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 45
+        val defaultAmount = (profile.prizePool.toIntOrNull()?.takeIf { it > singleEntry }) ?: (singleEntry * 2)
         var amountInput by remember { mutableStateOf(defaultAmount.toString()) }
         var winnerUidInput by remember { mutableStateOf(defaultWinnerUidForPayout.ifBlank { app.winnerUid.ifBlank { app.uid } }) }
 
@@ -2104,6 +2168,18 @@ fun AdminResultsAndReportsDialog(
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = SuccessGreen.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Total Prize Pool: ₹$defaultAmount (Host ₹$singleEntry + Candidate ₹$singleEntry)",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = SuccessGreen,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
                     OutlinedTextField(
                         value = winnerUidInput,
                         onValueChange = { winnerUidInput = it },
@@ -2114,7 +2190,7 @@ fun AdminResultsAndReportsDialog(
                     OutlinedTextField(
                         value = amountInput,
                         onValueChange = { amountInput = it },
-                        label = { Text("Winning Amount (₹)") },
+                        label = { Text("Winning Prize Amount (₹)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -2130,7 +2206,7 @@ fun AdminResultsAndReportsDialog(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen)
                 ) {
-                    Text("Confirm & Pay Prize Fully")
+                    Text("Confirm & Pay Prize Fully (₹$amountInput)")
                 }
             },
             dismissButton = {
@@ -2142,7 +2218,8 @@ fun AdminResultsAndReportsDialog(
     // Refund Confirmation Dialog
     if (selectedAppForRefund != null) {
         val app = selectedAppForRefund!!
-        val defaultAmount = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 50
+        val singleEntry = app.payout.toIntOrNull() ?: profile.payout.toIntOrNull() ?: 45
+        val defaultAmount = singleEntry
         var amountInput by remember { mutableStateOf(defaultRefundAmount.ifBlank { defaultAmount.toString() }) }
         var targetUidInput by remember { mutableStateOf(defaultRefundUid.ifBlank { app.uid }) }
         var reasonInput by remember { mutableStateOf(defaultRefundReason.ifBlank { "Match Entry Fee Refund" }) }

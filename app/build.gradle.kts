@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.tourneymatch.ptzqrv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.7"
+    versionCode = 28
+    versionName = "1.27"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

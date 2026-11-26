@@ -60,26 +60,302 @@ fun MatchItem.getEffectivePerKill(): Int {
   }
 }
 
-fun formatMatchDisplayDate(dateStr: String): String {
+fun formatMatchDisplayDate(dateStr: String, nowMillis: Long = System.currentTimeMillis()): String {
   val trimmed = dateStr.trim()
   if (trimmed.isEmpty()) return ""
-  val dateFormat = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault())
-  val todayCal = java.util.Calendar.getInstance()
-  val todayStr = dateFormat.format(todayCal.time)
-  val tomCal = java.util.Calendar.getInstance()
-  tomCal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-  val tomStr = dateFormat.format(tomCal.time)
+  val cal = MatchScheduleUtils.parseMatchDate(trimmed, nowMillis) ?: return trimmed
+  val today = MatchScheduleUtils.appCalendar(nowMillis)
+  val tomorrow = MatchScheduleUtils.appCalendar(nowMillis).apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
+  val yesterday = MatchScheduleUtils.appCalendar(nowMillis).apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+
+  val dateFormat = MatchScheduleUtils.appDateFormat("d MMM")
+  val dStr = dateFormat.format(cal.time)
+
+  fun sameDay(a: java.util.Calendar, b: java.util.Calendar): Boolean =
+    a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) &&
+      a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
 
   return when {
-    trimmed.equals("Today", ignoreCase = true) || trimmed.equals(todayStr, ignoreCase = true) -> "Today, $todayStr"
-    trimmed.equals("Tomorrow", ignoreCase = true) || trimmed.equals(tomStr, ignoreCase = true) -> "Tomorrow, $tomStr"
-    trimmed.startsWith("Today, ", ignoreCase = true) || trimmed.startsWith("Tomorrow, ", ignoreCase = true) -> trimmed
-    else -> trimmed
+    sameDay(cal, today) -> "Today, $dStr"
+    sameDay(cal, tomorrow) -> "Tomorrow, $dStr"
+    sameDay(cal, yesterday) -> "Yesterday, $dStr"
+    else -> dStr
   }
 }
 
 val MatchItem.displayDate: String
   get() = formatMatchDisplayDate(date)
+
+object MatchScheduleUtils {
+
+  val APP_TIME_ZONE: java.util.TimeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+
+  fun appCalendar(nowMillis: Long = System.currentTimeMillis()): java.util.Calendar {
+    return java.util.Calendar.getInstance(APP_TIME_ZONE).apply {
+      timeInMillis = nowMillis
+    }
+  }
+
+  fun appDateFormat(pattern: String): java.text.SimpleDateFormat {
+    return java.text.SimpleDateFormat(pattern, java.util.Locale.ENGLISH).apply {
+      timeZone = APP_TIME_ZONE
+    }
+  }
+
+  fun getCurrentDayKey(nowMillis: Long = System.currentTimeMillis()): String {
+    return appDateFormat("yyyy-MM-dd").format(appCalendar(nowMillis).time)
+  }
+
+  fun getUpcomingDateOptions(days: Int = 12, nowMillis: Long = System.currentTimeMillis()): List<String> {
+    val dateFormat = appDateFormat("d MMM")
+    return (0 until days).map { offset ->
+      val cal = appCalendar(nowMillis).apply {
+        add(java.util.Calendar.DAY_OF_YEAR, offset)
+      }
+      val dStr = dateFormat.format(cal.time)
+      when (offset) {
+        0 -> "Today, $dStr"
+        1 -> "Tomorrow, $dStr"
+        else -> dStr
+      }
+    }
+  }
+
+  fun parseMatchTime(timeStr: String): Pair<Int, Int>? {
+    val clean = timeStr.trim().replace("(?i)ist".toRegex(), "").trim()
+    val amPmRegex = """(\d{1,2})(?::(\d{2}))?\s*([aApP][mM])""".toRegex()
+    val amPmMatch = amPmRegex.find(clean)
+    if (amPmMatch != null) {
+      var hour = amPmMatch.groupValues[1].toIntOrNull() ?: return null
+      val min = amPmMatch.groupValues[2].toIntOrNull() ?: 0
+      val isPm = amPmMatch.groupValues[3].equals("pm", ignoreCase = true)
+      if (isPm && hour < 12) hour += 12
+      if (!isPm && hour == 12) hour = 0
+      return Pair(hour, min)
+    }
+
+    val h24Regex = """(\d{1,2}):(\d{2})""".toRegex()
+    val h24Match = h24Regex.find(clean)
+    if (h24Match != null) {
+      val hour = h24Match.groupValues[1].toIntOrNull() ?: return null
+      val min = h24Match.groupValues[2].toIntOrNull() ?: return null
+      return Pair(hour, min)
+    }
+    return null
+  }
+
+  fun parseMatchDate(dateStr: String, nowMillis: Long = System.currentTimeMillis()): java.util.Calendar? {
+    val trimmed = dateStr.trim()
+    if (trimmed.isEmpty()) return null
+
+    val now = appCalendar(nowMillis)
+    val todayYear = now.get(java.util.Calendar.YEAR)
+    val todayMonth = now.get(java.util.Calendar.MONTH)
+
+    // Remove leading prefix like "Today, ", "Tomorrow, ", "Yesterday, "
+    val stripped = trimmed
+      .replace("^(?i)(today|tomorrow|yesterday)[,\\s]*".toRegex(), "")
+      .trim()
+
+    if (stripped.isNotEmpty()) {
+      val formats = listOf(
+        "d MMM yyyy", "d MMMM yyyy", "d MMM", "d MMMM",
+        "dd MMM yyyy", "dd MMMM yyyy", "dd MMM", "dd MMMM",
+        "yyyy-MM-dd", "dd-MM-yyyy", "dd/MM/yyyy", "MM/dd/yyyy"
+      )
+      for (fmt in formats) {
+        try {
+          val sdf = appDateFormat(fmt)
+          sdf.isLenient = false
+          val d = sdf.parse(stripped) ?: continue
+          val cal = appCalendar(nowMillis).apply {
+            time = d
+            if (!fmt.contains("y")) {
+              set(java.util.Calendar.YEAR, todayYear)
+              if (get(java.util.Calendar.MONTH) < todayMonth - 6) {
+                set(java.util.Calendar.YEAR, todayYear + 1)
+              }
+            }
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+          }
+          return cal
+        } catch (_: Exception) {}
+      }
+    }
+
+    // Relative fallback
+    val lower = trimmed.lowercase()
+    return when {
+      lower.contains("today") -> {
+        appCalendar(nowMillis).apply {
+          set(java.util.Calendar.HOUR_OF_DAY, 0)
+          set(java.util.Calendar.MINUTE, 0)
+          set(java.util.Calendar.SECOND, 0)
+          set(java.util.Calendar.MILLISECOND, 0)
+        }
+      }
+      lower.contains("tomorrow") -> {
+        appCalendar(nowMillis).apply {
+          add(java.util.Calendar.DAY_OF_YEAR, 1)
+          set(java.util.Calendar.HOUR_OF_DAY, 0)
+          set(java.util.Calendar.MINUTE, 0)
+          set(java.util.Calendar.SECOND, 0)
+          set(java.util.Calendar.MILLISECOND, 0)
+        }
+      }
+      lower.contains("yesterday") || lower.contains("ago") -> {
+        appCalendar(nowMillis).apply {
+          add(java.util.Calendar.DAY_OF_YEAR, -1)
+          set(java.util.Calendar.HOUR_OF_DAY, 0)
+          set(java.util.Calendar.MINUTE, 0)
+          set(java.util.Calendar.SECOND, 0)
+          set(java.util.Calendar.MILLISECOND, 0)
+        }
+      }
+      else -> null
+    }
+  }
+
+  fun isMatchDateToday(dateStr: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val cal = parseMatchDate(dateStr, nowMillis)
+    if (cal != null) {
+      val today = appCalendar(nowMillis)
+      return cal.get(java.util.Calendar.YEAR) == today.get(java.util.Calendar.YEAR) &&
+             cal.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR)
+    }
+    val trimmed = dateStr.trim().lowercase()
+    return trimmed.contains("today")
+  }
+
+  fun isMatchDateTomorrowOrFuture(dateStr: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val cal = parseMatchDate(dateStr, nowMillis)
+    if (cal != null) {
+      val today = appCalendar(nowMillis)
+      val todayYear = today.get(java.util.Calendar.YEAR)
+      val todayDay = today.get(java.util.Calendar.DAY_OF_YEAR)
+      val calYear = cal.get(java.util.Calendar.YEAR)
+      val calDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
+      return calYear > todayYear || (calYear == todayYear && calDay > todayDay)
+    }
+    val trimmed = dateStr.trim().lowercase()
+    return trimmed.contains("tomorrow")
+  }
+
+  fun isMatchPastDate(dateStr: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val cal = parseMatchDate(dateStr, nowMillis)
+    if (cal != null) {
+      val today = appCalendar(nowMillis)
+      val todayYear = today.get(java.util.Calendar.YEAR)
+      val todayDay = today.get(java.util.Calendar.DAY_OF_YEAR)
+      val calYear = cal.get(java.util.Calendar.YEAR)
+      val calDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
+      return calYear < todayYear || (calYear == todayYear && calDay < todayDay)
+    }
+    val trimmed = dateStr.trim().lowercase()
+    return trimmed.contains("yesterday") || trimmed.contains("ago")
+  }
+
+  fun isMatchCompleted(match: MatchItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (match.status == MatchStatus.COMPLETED) return true
+    if (match.status == MatchStatus.LIVE) return false
+    if (isMatchPastDate(match.date, nowMillis)) return true
+
+    // If date is today, check if scheduled time has passed (+ 45 min buffer for match in progress)
+    if (isMatchDateToday(match.date, nowMillis)) {
+      val timePair = parseMatchTime(match.time)
+      if (timePair != null) {
+        val now = appCalendar(nowMillis)
+        val matchEndCal = appCalendar(nowMillis).apply {
+          set(java.util.Calendar.HOUR_OF_DAY, timePair.first)
+          set(java.util.Calendar.MINUTE, timePair.second)
+          set(java.util.Calendar.SECOND, 0)
+          set(java.util.Calendar.MILLISECOND, 0)
+          add(java.util.Calendar.MINUTE, 45)
+        }
+        if (now.after(matchEndCal)) {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
+  fun isMatchOngoing(match: MatchItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    // If it completed its date and time, it belongs in Completed, not Ongoing
+    if (isMatchCompleted(match, nowMillis)) return false
+    if (match.status == MatchStatus.LIVE) return true
+    // When date becomes today's date, match automatically belongs in Ongoing
+    return isMatchDateToday(match.date, nowMillis)
+  }
+
+  fun isCustomProfileExpired(day: String, time: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val dateCal = parseMatchDate(day, nowMillis) ?: return false
+    val nowCal = appCalendar(nowMillis)
+    val todayMonth = nowCal.get(java.util.Calendar.MONTH)
+    val todayYear = nowCal.get(java.util.Calendar.YEAR)
+
+    // If day didn't include an explicit 4-digit year and month is >6 months ahead (e.g. Dec checked in Jan), treat as previous year
+    val hasExplicitYear = """\b\d{4}\b""".toRegex().containsMatchIn(day)
+    if (!hasExplicitYear && dateCal.get(java.util.Calendar.MONTH) - todayMonth > 6) {
+      dateCal.set(java.util.Calendar.YEAR, todayYear - 1)
+    }
+
+    val timePair = parseMatchTime(time)
+    if (timePair != null) {
+      dateCal.set(java.util.Calendar.HOUR_OF_DAY, timePair.first)
+      dateCal.set(java.util.Calendar.MINUTE, timePair.second)
+      dateCal.set(java.util.Calendar.SECOND, 0)
+      dateCal.set(java.util.Calendar.MILLISECOND, 0)
+      return dateCal.timeInMillis <= nowMillis
+    }
+
+    // If time cannot be parsed (e.g., blank or TBA), expire once the date itself is strictly in the past
+    val calYear = dateCal.get(java.util.Calendar.YEAR)
+    val calDay = dateCal.get(java.util.Calendar.DAY_OF_YEAR)
+    val nowDay = nowCal.get(java.util.Calendar.DAY_OF_YEAR)
+    return calYear < todayYear || (calYear == todayYear && calDay < nowDay)
+  }
+
+  fun isMatchUpcoming(match: MatchItem, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    // Matches that have arrived at today's date or are completed must NOT appear in Upcoming
+    if (isMatchCompleted(match, nowMillis)) return false
+    if (isMatchOngoing(match, nowMillis)) return false
+    // Only strictly future scheduled matches (tomorrow or later) appear in Upcoming
+    return isMatchDateTomorrowOrFuture(match.date, nowMillis)
+  }
+
+  fun getMatchTimestamp(match: MatchItem, nowMillis: Long = System.currentTimeMillis()): Long {
+    val cal = parseMatchDate(match.date, nowMillis) ?: appCalendar(nowMillis).apply {
+      set(java.util.Calendar.YEAR, 2099)
+    }
+    val timePair = parseMatchTime(match.time)
+    if (timePair != null) {
+      cal.set(java.util.Calendar.HOUR_OF_DAY, timePair.first)
+      cal.set(java.util.Calendar.MINUTE, timePair.second)
+    } else {
+      cal.set(java.util.Calendar.HOUR_OF_DAY, 12)
+      cal.set(java.util.Calendar.MINUTE, 0)
+    }
+    return cal.timeInMillis
+  }
+}
+
+val MatchItem.effectiveStatus: MatchStatus
+  get() = when {
+    this.status == MatchStatus.COMPLETED || MatchScheduleUtils.isMatchCompleted(this) -> MatchStatus.COMPLETED
+    this.status == MatchStatus.LIVE -> MatchStatus.LIVE
+    MatchScheduleUtils.isMatchDateToday(this.date) -> {
+      if (this.status == MatchStatus.UPCOMING) MatchStatus.OPEN else this.status
+    }
+    MatchScheduleUtils.isMatchDateTomorrowOrFuture(this.date) -> {
+      if (this.status == MatchStatus.OPEN) MatchStatus.UPCOMING else this.status
+    }
+    else -> this.status
+  }
 
 data class CustomTournament(
   val id: Long = 0,
@@ -175,6 +451,7 @@ data class CustomProfile(
   val game: String = "",
   val day: String = "",
   val time: String = "",
+  val description: String = "",
   val imageUrl: String = "",
   val hostUid: String = "",
   val createdAt: Long = 0L
@@ -182,6 +459,33 @@ data class CustomProfile(
 
 val CustomProfile.displayDay: String
   get() = formatMatchDisplayDate(day).ifBlank { day }
+
+fun CustomProfile.isHostedBy(
+  authUid: String,
+  account: UserAccount?,
+  userProfile: UserProfile
+): Boolean {
+  val activeGameUid = account?.gameUid?.trim()?.takeIf { it.isNotBlank() } ?: userProfile.uid.trim()
+  val activePhone = account?.phone?.filter { it.isDigit() }?.takeIf { it.isNotBlank() } ?: ""
+  val activeUsername = account?.username?.trim()?.takeIf { it.isNotBlank() } ?: userProfile.name.trim()
+  val activeEmail = account?.email?.trim()?.takeIf { it.isNotBlank() } ?: ""
+
+  if (authUid.isNotBlank() && hostUid.isNotBlank() && hostUid == authUid) return true
+  if (activeEmail.isNotBlank() && hostEmail.isNotBlank() && hostEmail.equals(activeEmail, ignoreCase = true)) return true
+  val hostPhoneDigits = hostPhone.filter { it.isDigit() }
+  if (activePhone.isNotBlank() && hostPhoneDigits.isNotBlank() &&
+      (hostPhoneDigits == activePhone ||
+       (hostPhoneDigits.length >= 10 && activePhone.length >= 10 && hostPhoneDigits.takeLast(10) == activePhone.takeLast(10)))
+  ) return true
+  if (activeGameUid.isNotBlank() && (
+      uid.equals(activeGameUid, ignoreCase = true) ||
+      hostUid.equals(activeGameUid, ignoreCase = true) ||
+      hostGameUid.equals(activeGameUid, ignoreCase = true)
+    )
+  ) return true
+  if (activeUsername.isNotBlank() && (hostActualName.equals(activeUsername, ignoreCase = true) || name.equals(activeUsername, ignoreCase = true))) return true
+  return false
+}
 
 data class CustomProfileApplication(
   val id: String = "",
@@ -224,8 +528,66 @@ data class CustomProfileApplication(
   val hostActualName: String = "",
   val hostPhone: String = "",
   val hostEmail: String = "",
-  val hostGameUid: String = ""
+  val hostGameUid: String = "",
+  val scheduledDate: String = "",
+  val scheduledTime: String = ""
 )
+
+fun CustomProfileApplication.isAcceptedByHost(): Boolean {
+  val s = status.trim()
+  return s.equals("Accepted", ignoreCase = true) ||
+    s.equals("Paid", ignoreCase = true) ||
+    s.equals("Result Submitted", ignoreCase = true) ||
+    s.startsWith("Prize Sent", ignoreCase = true)
+}
+
+data class CustomRoomChatMessage(
+  val id: String = "",
+  val applicationId: String = "",
+  val profileId: String = "",
+  val senderRole: String = "",
+  val senderUid: String = "",
+  val senderName: String = "",
+  val text: String = "",
+  val timestamp: Long = 0L
+)
+
+fun getAvailableRescheduleDates(profileDay: String, nowMillis: Long = System.currentTimeMillis()): List<String> {
+  val cleanDay = profileDay.trim().replace("(?i)(\\d+)(st|nd|rd|th)".toRegex(), "$1")
+  val profileCal = MatchScheduleUtils.parseMatchDate(cleanDay, nowMillis) ?: return emptyList()
+  val todayCal = MatchScheduleUtils.appCalendar(nowMillis).apply {
+    set(java.util.Calendar.HOUR_OF_DAY, 0)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+  }
+  profileCal.apply {
+    set(java.util.Calendar.HOUR_OF_DAY, 0)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+  }
+
+  val diffMillis = profileCal.timeInMillis - todayCal.timeInMillis
+  val diffDays = (diffMillis / (24 * 60 * 60 * 1000L)).toInt()
+  if (diffDays <= 0) return emptyList()
+
+  val dateFormat = MatchScheduleUtils.appDateFormat("d MMM")
+  val result = mutableListOf<String>()
+  for (offset in 0 until diffDays) {
+    val curCal = MatchScheduleUtils.appCalendar(todayCal.timeInMillis).apply {
+      add(java.util.Calendar.DAY_OF_YEAR, offset)
+    }
+    val dStr = dateFormat.format(curCal.time)
+    val formatted = when (offset) {
+      0 -> "Today, $dStr"
+      1 -> "Tomorrow, $dStr"
+      else -> dStr
+    }
+    result.add(formatted)
+  }
+  return result
+}
 
 data class MatchRegistration(
   val id: Long = 0,
@@ -240,7 +602,14 @@ data class MatchRegistration(
   val roomId: String = "",
   val roomPassword: String = "",
   val applicantUid: String = "",
-  val userAccountId: Long = 0L
+  val userAccountId: Long = 0L,
+  val level: Int = 1,
+  val email: String = "",
+  val phone: String = "",
+  val prizeWon: Int = 0,
+  val prizeSent: Boolean = false,
+  val prizePosition: String = "",
+  val prizeTransactionId: String = ""
 )
 
 data class WalletTransaction(

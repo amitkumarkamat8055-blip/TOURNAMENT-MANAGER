@@ -34,6 +34,8 @@ val TrophyGoldDark = Color(0xFF92400E)
 
 val SuccessGreen = Color(0xFF386B1F)
 val AlertRed = Color(0xFF8C1D18)
+val RuleHighlightRedDark = Color(0xFFFF5252)
+val RuleHighlightRedLight = Color(0xFFC62828)
 val ElectricIndigo = Color(0xFF386B1F)
 val ElectricIndigoLight = Color(0xFF536349)
 val NeonCyan = Color(0xFF386B1F)

@@ -9,6 +9,12 @@ class TournamentApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         try {
+            com.example.utils.InAppNotificationManager.init(this)
+        } catch (e: Exception) {
+            Log.e("TournamentApplication", "Notification initialization error: ${e.message}", e)
+        }
+
+        try {
             if (FirebaseApp.getApps(this).isEmpty()) {
                 val options = FirebaseOptions.Builder()
                     .setApplicationId("1:348190154491:android:4e89bf9095a85d73d05a5e")

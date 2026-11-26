@@ -23,17 +23,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.ui.components.InlineDropdownSelector
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateProfileTournamentDialog(
   defaultUid: String,
   defaultRegion: String,
+  defaultCategory: String = "Custom",
   profileToEdit: com.example.data.model.CustomProfile? = null,
   onDismiss: () -> Unit,
   onCreate: (
@@ -51,6 +54,7 @@ fun CreateProfileTournamentDialog(
     type: String,
     mode: String,
     gun: String,
+    description: String,
     imageUriStr: String
   ) -> Unit
 ) {
@@ -66,43 +70,66 @@ fun CreateProfileTournamentDialog(
   var perKillStr by remember { mutableStateOf(if (profileToEdit?.perKill != "0") profileToEdit?.perKill ?: "" else "") }
   var totalPlayersStr by remember { mutableStateOf(if (profileToEdit?.totalPlayers != "0") profileToEdit?.totalPlayers ?: "" else "") }
   
-  var category by remember { mutableStateOf(if (profileToEdit?.category?.isNotBlank() == true) profileToEdit.category else "Custom") }
+  var category by remember { mutableStateOf(if (profileToEdit?.category?.isNotBlank() == true) profileToEdit.category else defaultCategory) }
   
-  val dayOptions = remember {
-      val dateFormat = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault())
-      (0 until 12).map { offset ->
-          val cal = java.util.Calendar.getInstance()
-          cal.add(java.util.Calendar.DAY_OF_YEAR, offset)
-          val dStr = dateFormat.format(cal.time)
-          when (offset) {
-              0 -> "Today, $dStr"
-              1 -> "Tomorrow, $dStr"
-              else -> dStr
-          }
+  var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(Unit) {
+      while (true) {
+          kotlinx.coroutines.delay(15_000L)
+          nowMillis = System.currentTimeMillis()
       }
   }
+  val currentDayKey = com.example.data.model.MatchScheduleUtils.getCurrentDayKey(nowMillis)
+  val dayOptions = remember(currentDayKey) {
+      com.example.data.model.MatchScheduleUtils.getUpcomingDateOptions(12, nowMillis)
+  }
   
-  var game by remember { mutableStateOf(if (profileToEdit?.game?.isNotBlank() == true) profileToEdit.game else "Lone Wolf") }
+  val timeOptions = remember {
+      listOf(
+          "10:00 AM", "11:00 AM", "12:00 PM", "1:00 PM", "2:00 PM",
+          "3:00 PM", "4:00 PM", "5:00 PM", "6:00 PM", "7:00 PM",
+          "8:00 PM", "9:00 PM", "10:00 PM", "10:30 PM", "11:00 PM", "11:30 PM"
+      )
+  }
+  val defaultSchedule = remember(currentDayKey) {
+      val todayOpt = dayOptions.first()
+      val nextTodayTime = timeOptions.firstOrNull {
+          !com.example.data.model.MatchScheduleUtils.isCustomProfileExpired(todayOpt, it, nowMillis)
+      }
+      if (nextTodayTime != null) {
+          todayOpt to nextTodayTime
+      } else {
+          (dayOptions.getOrNull(1) ?: todayOpt) to timeOptions.first()
+      }
+  }
+
+  val skillZoneGameOptions = listOf("Guild Test", "Gun Trial", "Zone Pusher")
+  val customGameOptions = listOf("Lone Wolf", "Custom")
+
+  var game by remember {
+      val initialCat = if (profileToEdit?.category?.isNotBlank() == true) profileToEdit.category else defaultCategory
+      val existingGame = profileToEdit?.game?.trim().orEmpty()
+      val initialGame = if (initialCat.equals("Skill Zone", ignoreCase = true)) {
+          if (existingGame in skillZoneGameOptions) existingGame else "Guild Test"
+      } else {
+          if (existingGame in customGameOptions) existingGame else "Lone Wolf"
+      }
+      mutableStateOf(initialGame)
+  }
   var day by remember { 
       mutableStateOf(
           if (profileToEdit?.day?.isNotBlank() == true) {
-              val dateFormat = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault())
-              val cal = java.util.Calendar.getInstance()
-              val todayStr = dateFormat.format(cal.time)
-              val calTom = java.util.Calendar.getInstance()
-              calTom.add(java.util.Calendar.DAY_OF_YEAR, 1)
-              val tomStr = dateFormat.format(calTom.time)
-              val trimmed = profileToEdit.day.trim()
-              when {
-                  trimmed.equals("Today", ignoreCase = true) || trimmed.equals(todayStr, ignoreCase = true) -> "Today, $todayStr"
-                  trimmed.equals("Tomorrow", ignoreCase = true) || trimmed.equals(tomStr, ignoreCase = true) -> "Tomorrow, $tomStr"
-                  trimmed.startsWith("Today, ", ignoreCase = true) || trimmed.startsWith("Tomorrow, ", ignoreCase = true) -> trimmed
-                  else -> trimmed
-              }
-          } else dayOptions.first()
+              com.example.data.model.formatMatchDisplayDate(profileToEdit.day, nowMillis).ifBlank { profileToEdit.day.trim() }
+          } else defaultSchedule.first
       ) 
   }
-  var time by remember { mutableStateOf(if (profileToEdit?.time?.isNotBlank() == true) profileToEdit.time else "10:00 AM") }
+  LaunchedEffect(currentDayKey) {
+      val refreshed = com.example.data.model.formatMatchDisplayDate(day, nowMillis)
+      if (refreshed.isNotBlank() && refreshed != day) {
+          day = refreshed
+      }
+  }
+  var time by remember { mutableStateOf(if (profileToEdit?.time?.isNotBlank() == true) profileToEdit.time else defaultSchedule.second) }
   var type by remember { mutableStateOf(if (profileToEdit?.type?.isNotBlank() == true) profileToEdit.type else "1VS1") }
   var mode by remember { mutableStateOf(
       if (profileToEdit?.category == "BR") {
@@ -134,25 +161,28 @@ fun CreateProfileTournamentDialog(
       } else "Body"
   ) }
   var gun by remember { mutableStateOf(if (profileToEdit?.gun?.isNotBlank() == true) profileToEdit.gun else "UMP") }
+  var skillZoneGunName by remember {
+      val existingGun = if (profileToEdit?.category?.equals("Skill Zone", ignoreCase = true) == true &&
+          profileToEdit.gun !in listOf("All", "Lone Wolf")
+      ) {
+          profileToEdit.gun
+      } else {
+          ""
+      }
+      mutableStateOf(existingGun)
+  }
+  var description by remember { mutableStateOf(profileToEdit?.description ?: "") }
   
   var imageUri by remember { mutableStateOf<Uri?>(if (profileToEdit?.imageUrl?.isNotBlank() == true) Uri.parse(profileToEdit.imageUrl) else null) }
   
-  val gameOptions = listOf("Lone Wolf", "Custom")
-  val timeOptions = listOf("10:00 AM", "11:00 AM", "12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM", "4:00 PM", "5:00 PM", "6:00 PM", "7:00 PM", "8:00 PM", "9:00 PM", "10:00 PM")
+  val gameOptions = if (category == "Skill Zone") skillZoneGameOptions else customGameOptions
   val typeOptions = if (category == "BR") listOf("Solo", "Duo") else listOf("1VS1", "2VS2", "4VS4")
   val modeOptions = if (category == "BR") listOf("Esports Mode", "Specific Mode") else listOf("Body", "Headshot")
   val gunOptions = listOf("UMP", "All", "Headshot Gun")
   val specificGunOptions = listOf("Yes", "No")
   val bodyHeadshotOptions = listOf("Body", "Headshot")
   
-  var gameExpanded by remember { mutableStateOf(false) }
-  var dayExpanded by remember { mutableStateOf(false) }
-  var timeExpanded by remember { mutableStateOf(false) }
-  var typeExpanded by remember { mutableStateOf(false) }
-  var modeExpanded by remember { mutableStateOf(false) }
-  var gunExpanded by remember { mutableStateOf(false) }
-  var specificGunExpanded by remember { mutableStateOf(false) }
-  var bodyHeadshotExpanded by remember { mutableStateOf(false) }
+  var activeSelector by remember { mutableStateOf<String?>(null) }
   
   val context = androidx.compose.ui.platform.LocalContext.current
   val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -170,7 +200,12 @@ fun CreateProfileTournamentDialog(
     properties = androidx.compose.ui.window.DialogProperties(decorFitsSystemWindows = false),
     title = {
       Text(
-        text = "Create Custom Profile",
+        text = when {
+          profileToEdit != null && category == "Skill Zone" -> "Edit Skill Zone Profile"
+          category == "Skill Zone" -> "Create Skill Zone Profile"
+          profileToEdit != null -> "Edit Custom Profile"
+          else -> "Create Custom Profile"
+        },
         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
       )
     },
@@ -183,24 +218,82 @@ fun CreateProfileTournamentDialog(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
-        // Profile Picture Upload
-        Box(
-          modifier = Modifier
-            .size(80.dp)
-            .clip(CircleShape)
-            .background(Color.DarkGray)
-            .clickable { launcher.launch("image/*") },
-          contentAlignment = Alignment.Center
-        ) {
-            if (imageUri != null) {
-                AsyncImage(
-                    model = imageUri,
-                    contentDescription = "Profile Picture",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+        // Photo Banner (Skill Zone) or Profile Avatar (Custom)
+        if (category == "Skill Zone") {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                  Brush.linearGradient(
+                    colors = listOf(Color(0xFF151935), Color(0xFF232B5C), Color(0xFF112329))
+                  )
                 )
-            } else {
-                Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add Photo", tint = Color.White)
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                .clickable { launcher.launch("image/*") }
+                .testTag("skill_zone_banner_picker"),
+              contentAlignment = Alignment.Center
+            ) {
+                if (imageUri != null) {
+                    AsyncImage(
+                        model = imageUri,
+                        contentDescription = "Photo Banner",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Change Banner", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.AddPhotoAlternate,
+                            contentDescription = "Add Photo Banner",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "Tap to Add Photo Banner",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        } else {
+            Box(
+              modifier = Modifier
+                .size(80.dp)
+                .clip(CircleShape)
+                .background(Color.DarkGray)
+                .clickable { launcher.launch("image/*") },
+              contentAlignment = Alignment.Center
+            ) {
+                if (imageUri != null) {
+                    AsyncImage(
+                        model = imageUri,
+                        contentDescription = "Profile Picture",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Add Photo", tint = Color.White)
+                }
             }
         }
         
@@ -228,10 +321,12 @@ fun CreateProfileTournamentDialog(
             Button(
                 onClick = { 
                     category = "Custom"
-                    type = "1VS1"
-                    mode = "Body"
+                    if (game !in customGameOptions) game = "Lone Wolf"
+                    if (type !in listOf("1VS1", "2VS2", "4VS4")) type = "1VS1"
+                    if (mode !in listOf("Body", "Headshot")) mode = "Body"
+                    activeSelector = null
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("category_chip_custom"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (category == "Custom") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = if (category == "Custom") Color.White else MaterialTheme.colorScheme.onSurface
@@ -242,30 +337,77 @@ fun CreateProfileTournamentDialog(
             }
             Button(
                 onClick = { 
-                    category = "BR"
-                    type = "Solo"
-                    mode = "Esports Mode"
+                    category = "Skill Zone"
+                    if (game !in skillZoneGameOptions) game = "Guild Test"
+                    activeSelector = null
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("category_chip_skill_zone"),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (category == "BR") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = if (category == "BR") Color.White else MaterialTheme.colorScheme.onSurface
+                    containerColor = if (category == "Skill Zone") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (category == "Skill Zone") Color.White else MaterialTheme.colorScheme.onSurface
                 ),
                 shape = RoundedCornerShape(8.dp)
             ) {
-                Text("BR Room")
+                Text("Skill Zone")
             }
         }
         
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (category == "Skill Zone") {
             OutlinedTextField(
-              value = payoutStr,
-              onValueChange = { payoutStr = it },
-              label = { Text(if (category == "BR") "Entry Fee (₹)" else "Payout (₹)") },
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth()
+                value = levelStr,
+                onValueChange = { levelStr = it },
+                label = { Text("LV (Min 51)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("skill_zone_level_input"),
+                isError = levelStr.isNotEmpty() && (levelStr.toIntOrNull() ?: 0) < 51
             )
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                  value = payoutStr,
+                  onValueChange = { payoutStr = it },
+                  label = { Text(if (category == "BR") "Entry Fee (₹)" else "Payout / Entry Fee (₹)") },
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("custom_payout_input")
+                )
+            }
+
+            if (category != "BR") {
+                val single = payoutStr.toIntOrNull() ?: 0
+                val multiplier = when (type) {
+                    "2VS2" -> 4
+                    "4VS4" -> 8
+                    else -> 2
+                }
+                val totalPrize = single * multiplier
+                if (single > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.EmojiEvents,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Prize Payout: ₹$totalPrize (Sum of both payout amounts: ₹$single + ₹$single = ₹$totalPrize)",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
         }
         
         if (category == "BR") {
@@ -313,122 +455,98 @@ fun CreateProfileTournamentDialog(
             }
         }
 
-        // Match Schedule: Date & Time Dropdowns
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Date / Day Dropdown with Date Selection
-            ExposedDropdownMenuBox(
-                expanded = dayExpanded,
-                onExpandedChange = { dayExpanded = !dayExpanded },
-                modifier = Modifier.weight(1f)
-            ) {
-                OutlinedTextField(
-                    value = day,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("DATE") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dayExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = dayExpanded, onDismissRequest = { dayExpanded = false }) {
-                    dayOptions.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option) },
-                            onClick = {
-                                day = option
-                                dayExpanded = false
-                            }
-                        )
-                    }
-                }
-            }
+        // Match Schedule: Date & Time Vertical Column Selectors
+        InlineDropdownSelector(
+            value = day,
+            label = "DATE",
+            expanded = activeSelector == "day",
+            onExpandedChange = { activeSelector = if (it) "day" else null },
+            options = dayOptions,
+            onSelect = { day = it }
+        )
 
-            // Match Time Dropdown
-            ExposedDropdownMenuBox(
-                expanded = timeExpanded,
-                onExpandedChange = { timeExpanded = !timeExpanded },
-                modifier = Modifier.weight(1f)
+        InlineDropdownSelector(
+            value = time,
+            label = "TIME",
+            expanded = activeSelector == "time",
+            onExpandedChange = { activeSelector = if (it) "time" else null },
+            options = timeOptions,
+            onSelect = { time = it }
+        )
+
+        val isScheduleInPast = com.example.data.model.MatchScheduleUtils.isCustomProfileExpired(day, time, nowMillis)
+        if (isScheduleInPast) {
+            Surface(
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = time,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("TIME") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = timeExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = timeExpanded, onDismissRequest = { timeExpanded = false }) {
-                    timeOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { time = option; timeExpanded = false })
-                    }
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Scheduled date & time has already passed. Choose a future date & time to publish on the Custom filter.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             }
         }
         
         Text("Match Settings", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Start), color = MaterialTheme.colorScheme.primary)
         
-        OutlinedTextField(
-            value = levelStr,
-            onValueChange = { levelStr = it },
-            label = { Text("LV (Min 51)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            isError = levelStr.isNotEmpty() && (levelStr.toIntOrNull() ?: 0) < 51
-        )
+        if (category != "Skill Zone") {
+            OutlinedTextField(
+                value = levelStr,
+                onValueChange = { levelStr = it },
+                label = { Text("LV (Min 51)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("custom_level_input"),
+                isError = levelStr.isNotEmpty() && (levelStr.toIntOrNull() ?: 0) < 51
+            )
+        }
         
-        // Game / Mode Dropdown (Top)
-        if (category == "Custom") {
-            ExposedDropdownMenuBox(expanded = gameExpanded, onExpandedChange = { gameExpanded = !gameExpanded }) {
-                OutlinedTextField(
-                    value = game,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("GAME") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = gameExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = gameExpanded, onDismissRequest = { gameExpanded = false }) {
-                    gameOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { game = option; gameExpanded = false })
-                    }
-                }
-            }
+        // Game / Mode Selector (Top)
+        if (category != "BR") {
+            InlineDropdownSelector(
+                value = game,
+                label = "GAME",
+                expanded = activeSelector == "game",
+                onExpandedChange = { activeSelector = if (it) "game" else null },
+                options = gameOptions,
+                onSelect = { game = it }
+            )
         } else {
-            ExposedDropdownMenuBox(expanded = modeExpanded, onExpandedChange = { modeExpanded = !modeExpanded }) {
-                OutlinedTextField(
-                    value = mode,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("MODE") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modeExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = modeExpanded, onDismissRequest = { modeExpanded = false }) {
-                    modeOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { mode = option; modeExpanded = false })
-                    }
-                }
-            }
+            InlineDropdownSelector(
+                value = mode,
+                label = "MODE",
+                expanded = activeSelector == "mode",
+                onExpandedChange = { activeSelector = if (it) "mode" else null },
+                options = modeOptions,
+                onSelect = { mode = it }
+            )
         }
 
-        // Type Dropdown
-        ExposedDropdownMenuBox(expanded = typeExpanded, onExpandedChange = { typeExpanded = !typeExpanded }) {
-            OutlinedTextField(
+        // Type Selector (not shown for Skill Zone)
+        if (category != "Skill Zone") {
+            InlineDropdownSelector(
                 value = type,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text(if (category == "BR") "FORMAT (TYPE)" else "TYPE") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
-                modifier = Modifier.fillMaxWidth().menuAnchor()
+                label = if (category == "BR") "FORMAT (TYPE)" else "TYPE",
+                expanded = activeSelector == "type",
+                onExpandedChange = { activeSelector = if (it) "type" else null },
+                options = typeOptions,
+                onSelect = { type = it }
             )
-            ExposedDropdownMenu(expanded = typeExpanded, onDismissRequest = { typeExpanded = false }) {
-                typeOptions.forEach { option ->
-                    DropdownMenuItem(text = { Text(option) }, onClick = { type = option; typeExpanded = false })
-                }
-            }
         }
         
         if (category == "BR" && mode == "Specific Mode") {
@@ -441,21 +559,14 @@ fun CreateProfileTournamentDialog(
                 modifier = Modifier.fillMaxWidth()
             )
             
-            ExposedDropdownMenuBox(expanded = specificGunExpanded, onExpandedChange = { specificGunExpanded = !specificGunExpanded }) {
-                OutlinedTextField(
-                    value = specificGunYesNo,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Specific Gun") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = specificGunExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = specificGunExpanded, onDismissRequest = { specificGunExpanded = false }) {
-                    specificGunOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { specificGunYesNo = option; specificGunExpanded = false })
-                    }
-                }
-            }
+            InlineDropdownSelector(
+                value = specificGunYesNo,
+                label = "Specific Gun",
+                expanded = activeSelector == "specificGun",
+                onExpandedChange = { activeSelector = if (it) "specificGun" else null },
+                options = specificGunOptions,
+                onSelect = { specificGunYesNo = it }
+            )
             
             if (specificGunYesNo == "Yes") {
                 OutlinedTextField(
@@ -467,73 +578,86 @@ fun CreateProfileTournamentDialog(
                 )
             }
             
-            ExposedDropdownMenuBox(expanded = bodyHeadshotExpanded, onExpandedChange = { bodyHeadshotExpanded = !bodyHeadshotExpanded }) {
-                OutlinedTextField(
-                    value = bodyHeadshot,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Body / Headshot") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = bodyHeadshotExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = bodyHeadshotExpanded, onDismissRequest = { bodyHeadshotExpanded = false }) {
-                    bodyHeadshotOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { bodyHeadshot = option; bodyHeadshotExpanded = false })
-                    }
-                }
-            }
+            InlineDropdownSelector(
+                value = bodyHeadshot,
+                label = "Body / Headshot",
+                expanded = activeSelector == "bodyHeadshot",
+                onExpandedChange = { activeSelector = if (it) "bodyHeadshot" else null },
+                options = bodyHeadshotOptions,
+                onSelect = { bodyHeadshot = it }
+            )
         }
         
-        if (category == "Custom") {
-            ExposedDropdownMenuBox(expanded = modeExpanded, onExpandedChange = { modeExpanded = !modeExpanded }) {
-                OutlinedTextField(
-                    value = mode,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("MODE") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = modeExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = modeExpanded, onDismissRequest = { modeExpanded = false }) {
-                    modeOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { mode = option; modeExpanded = false })
-                    }
-                }
-            }
+        if (category != "BR" && category != "Skill Zone") {
+            InlineDropdownSelector(
+                value = mode,
+                label = "MODE",
+                expanded = activeSelector == "mode",
+                onExpandedChange = { activeSelector = if (it) "mode" else null },
+                options = modeOptions,
+                onSelect = { mode = it }
+            )
         }
         
-        if (category == "Custom" && game != "Lone Wolf") {
-            ExposedDropdownMenuBox(expanded = gunExpanded, onExpandedChange = { gunExpanded = !gunExpanded }) {
-                OutlinedTextField(
-                    value = gun,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("GUN") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = gunExpanded) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor()
-                )
-                ExposedDropdownMenu(expanded = gunExpanded, onDismissRequest = { gunExpanded = false }) {
-                    gunOptions.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { gun = option; gunExpanded = false })
-                    }
-                }
-            }
+        if (category != "BR" && category != "Skill Zone" && game != "Lone Wolf") {
+            InlineDropdownSelector(
+                value = gun,
+                label = "GUN",
+                expanded = activeSelector == "gun",
+                onExpandedChange = { activeSelector = if (it) "gun" else null },
+                options = gunOptions,
+                onSelect = { gun = it }
+            )
+        }
+
+        if (category == "Skill Zone" && game == "Gun Trial") {
+            OutlinedTextField(
+                value = skillZoneGunName,
+                onValueChange = { skillZoneGunName = it },
+                label = { Text("Gun Name") },
+                placeholder = { Text("Enter gun name (e.g. UMP, M1887, Desert Eagle)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("skill_zone_gun_name_input")
+            )
+        }
+
+        if (category == "Skill Zone") {
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Description") },
+                placeholder = { Text("Write match rules, details, or instructions...") },
+                minLines = 3,
+                maxLines = 5,
+                singleLine = false,
+                modifier = Modifier.fillMaxWidth().testTag("skill_zone_description_input")
+            )
         }
       }
     },
     confirmButton = {
       val lv = levelStr.toIntOrNull() ?: 0
-      val isFormValid = name.isNotBlank() && uid.isNotBlank() && levelStr.isNotBlank() && payoutStr.isNotBlank() && 
+      val isSkillZone = category == "Skill Zone"
+      val isScheduleInPast = com.example.data.model.MatchScheduleUtils.isCustomProfileExpired(day, time, nowMillis)
+      val isFormValid = name.isNotBlank() && uid.isNotBlank() && levelStr.isNotBlank() &&
+                        (isSkillZone || payoutStr.isNotBlank()) &&
+                        (!isSkillZone || game != "Gun Trial" || skillZoneGunName.isNotBlank()) &&
+                        !isScheduleInPast &&
                         (category != "BR" || (prizePoolStr.isNotBlank() && totalPlayersStr.isNotBlank() && (perKillYesNo == "No" || perKillStr.isNotBlank()))) && lv >= 51
 
       Button(
         onClick = {
-            val modeToSave = if (category == "BR" && mode == "Specific Mode") {
+            val typeToSave = if (isSkillZone) "" else type
+            val modeToSave = if (isSkillZone) {
+                ""
+            } else if (category == "BR" && mode == "Specific Mode") {
                 if (hpStr.isNotBlank()) "Specific Mode | $hpStr HP" else "Specific Mode"
             } else {
                 mode
             }
-            val gunToSave = if (category == "BR") {
+            val gunToSave = if (isSkillZone) {
+                if (game == "Gun Trial") skillZoneGunName.trim() else ""
+            } else if (category == "BR") {
                 if (mode == "Specific Mode") {
                     if (specificGunYesNo == "Yes") {
                         if (gunName.isNotBlank()) "$gunName | $bodyHeadshot" else bodyHeadshot
@@ -546,13 +670,22 @@ fun CreateProfileTournamentDialog(
             } else {
                 if (game == "Lone Wolf") "Lone Wolf" else gun
             }
+            val descriptionToSave = if (isSkillZone) description.trim() else ""
+            
+            val singlePayout = if (isSkillZone) 0 else (payoutStr.toIntOrNull() ?: 0)
+            val multiplier = when (type) {
+                "2VS2" -> 4
+                "4VS4" -> 8
+                else -> 2
+            }
+            val computedPrize = if (isSkillZone) 0 else if (category != "BR") (singlePayout * multiplier) else (prizePoolStr.toIntOrNull() ?: 0)
             
             keyboardController?.hide()
             focusManager.clearFocus()
             onCreate(
-                name, uid, lv, payoutStr.toIntOrNull() ?: 0, prizePoolStr.toIntOrNull() ?: 0, 
+                name, uid, lv, singlePayout, computedPrize, 
                 perKillStr.toIntOrNull() ?: 0, totalPlayersStr.toIntOrNull() ?: 0, category,
-                game, day, time, type, modeToSave, gunToSave, imageUri?.toString() ?: ""
+                game, day, time, typeToSave, modeToSave, gunToSave, descriptionToSave, imageUri?.toString() ?: ""
             )
         },
         enabled = isFormValid,
